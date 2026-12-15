@@ -42,6 +42,7 @@ import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -56,6 +57,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -113,6 +115,7 @@ fun EventHubScreen(
         onDone: () -> Unit
     ) -> Unit,
     onOpenJoinedEvent: (String) -> Unit,
+    onDeleteEventRoll: (eventCode: String, isHost: Boolean) -> Unit,
     onOpenAppearance: () -> Unit,
     onToggleLanguage: () -> Unit,
     onSignOut: () -> Unit
@@ -127,6 +130,7 @@ fun EventHubScreen(
         mutableStateOf(userDisplayName.substringBefore(" ").take(24).ifBlank { "Guest" })
     }
     var showCreateSheet by remember { mutableStateOf(false) }
+    var pendingDeleteEvent by remember { mutableStateOf<JoinedEventRef?>(null) }
 
     EditableThemeBackground {
         LazyColumn(
@@ -445,6 +449,7 @@ fun EventHubScreen(
                             JoinedEventPassCard(
                                 ref = item,
                                 onClick = { onOpenJoinedEvent(item.eventCode) },
+                                onRequestDelete = { pendingDeleteEvent = item },
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .widthIn(max = 600.dp)
@@ -454,6 +459,61 @@ fun EventHubScreen(
                 }
             }
         }
+    }
+
+    pendingDeleteEvent?.let { target ->
+        val isHost = target.role == "HOST"
+        AlertDialog(
+            onDismissRequest = { pendingDeleteEvent = null },
+            containerColor = SmokedCarbon,
+            titleContentColor = PureFrost,
+            textContentColor = SilverMist,
+            title = {
+                Text(
+                    text = if (isHost) strings.deleteEventHostTitle else strings.removeEventGuestTitle,
+                    style = MaterialTheme.typography.titleLarge,
+                    color = PureFrost
+                )
+            },
+            text = {
+                Text(
+                    text = if (isHost) {
+                        strings.deleteEventHostBody(target.title, target.eventCode)
+                    } else {
+                        strings.removeEventGuestBody(target.title, target.eventCode)
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = SilverMist
+                )
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { pendingDeleteEvent = null },
+                    modifier = Modifier.testTag("cancel_delete_event_button")
+                ) {
+                    Text(strings.cancelButton, color = SilverMist)
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingDeleteEvent = null
+                        onDeleteEventRoll(target.eventCode, isHost)
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = CrimsonError,
+                        contentColor = PureFrost
+                    ),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.testTag("confirm_delete_event_button")
+                ) {
+                    Text(
+                        text = if (isHost) strings.deleteEventAction else strings.removeRollAction,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        )
     }
 
     if (showCreateSheet) {
@@ -481,6 +541,7 @@ fun EventHubScreen(
 private fun JoinedEventPassCard(
     ref: JoinedEventRef,
     onClick: () -> Unit,
+    onRequestDelete: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val strings = LocalAppStrings.current
@@ -552,6 +613,18 @@ private fun JoinedEventPassCard(
                     text = strings.shootingAs(ref.nickname),
                     style = MaterialTheme.typography.bodyMedium,
                     color = SilverMist
+                )
+            }
+            IconButton(
+                onClick = onRequestDelete,
+                modifier = Modifier
+                    .defaultMinSize(48.dp, 48.dp)
+                    .testTag("delete_event_roll_${ref.eventCode}")
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.DeleteOutline,
+                    contentDescription = if (ref.role == "HOST") strings.deleteEventAction else strings.removeRollAction,
+                    tint = CrimsonError.copy(alpha = 0.88f)
                 )
             }
             Icon(

@@ -884,6 +884,54 @@ class SnapRollRepository(
         }
     }
 
+    suspend fun deleteEventRoll(eventCode: String, deleteForEveryone: Boolean): Result<Unit> {
+        val code = normalizeEventCode(eventCode)
+        val path = if (deleteForEveryone) "events/$code" else "users/joinedEvents/$code"
+        return try {
+            val uid = requireUserId()
+            if (deleteForEveryone) {
+                val eventRef = db.collection("events").document(code)
+                val eventSnap = eventRef.get().await()
+                if (eventSnap.exists() && eventSnap.getString("hostUid") == uid) {
+                    // Clean up event photos and full-res payloads owned/hosted by this host in small batches
+                    var keepCleaning = true
+                    var guard = 0
+                    while (keepCleaning && guard < 10) {
+                        guard++
+                        val photosSnap = eventRef.collection("photos")
+                            .whereEqualTo("hostUid", uid)
+                            .limit(40L)
+                            .get()
+                            .await()
+                        if (photosSnap.isEmpty) {
+                            keepCleaning = false
+                        } else {
+                            val batch = db.batch()
+                            for (docSnap in photosSnap.documents) {
+                                batch.delete(docSnap.reference)
+                                batch.delete(eventRef.collection("photoPayloads").document(docSnap.id))
+                            }
+                            batch.commit().await()
+                            if (photosSnap.size() < 40) keepCleaning = false
+                        }
+                    }
+                    eventRef.delete().await()
+                }
+            }
+            // Always remove the event roll from the user's joinedEvents list
+            db.collection("users").document(uid)
+                .collection("joinedEvents").document(code)
+                .delete()
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
     companion object {
         private const val CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 

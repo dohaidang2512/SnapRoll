@@ -618,6 +618,41 @@ class SnapRollViewModel(
         }
     }
 
+    fun deleteEventRoll(eventCodeRaw: String, isHost: Boolean) {
+        val code = SnapRollRepository.normalizeEventCode(eventCodeRaw)
+        if (code.isBlank()) return
+        viewModelScope.launch {
+            _hubBusy.value = true
+            val result = repository.deleteEventRoll(code, deleteForEveryone = isHost)
+            if (result.isSuccess) {
+                withContext(Dispatchers.IO) {
+                    val localShots = pendingShotDao.getEventShotsOnce(code, currentUserId)
+                    localShots.forEach { shot ->
+                        runCatching { File(shot.thumbLocalPath).delete() }
+                        runCatching { File(shot.fullLocalPath).delete() }
+                    }
+                    pendingShotDao.deleteByEventCode(code, currentUserId)
+                }
+                if (cachedLastEventCode == code) {
+                    cachedLastEventCode = ""
+                    saveLocalString(KEY_LAST_EVENT_CODE, "")
+                    scheduleCloudPreferenceSync()
+                }
+                if (_activeEventCode.value == code) {
+                    exitEvent()
+                }
+                _snackbarMessage.value = if (isHost) {
+                    "Deleted event roll $code"
+                } else {
+                    "Removed event roll $code"
+                }
+            } else {
+                _snackbarMessage.value = result.exceptionOrNull()?.localizedMessage ?: "Could not delete event roll"
+            }
+            _hubBusy.value = false
+        }
+    }
+
     fun enterEvent(eventCode: String) {
         val code = SnapRollRepository.normalizeEventCode(eventCode)
         _activeEventCode.value = code

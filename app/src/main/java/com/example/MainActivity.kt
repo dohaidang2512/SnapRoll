@@ -343,6 +343,7 @@ private fun SnapRollAuthenticatedApp(
                     viewModel.createEvent(title, nick, maxShots, revealMode, delayHours, pin, coverUri, onDone)
                 },
                 onOpenJoinedEvent = { code -> viewModel.enterEvent(code) },
+                onDeleteEventRoll = { code, isHost -> viewModel.deleteEventRoll(code, isHost) },
                 onOpenAppearance = onOpenAppearance,
                 onToggleLanguage = onToggleLanguage,
                 onSignOut = {
@@ -526,8 +527,9 @@ private fun SnapRollAuthenticatedApp(
             }
 
             if (hostConsoleState.isOpen && activeEvent != null) {
+                val currentEvent = activeEvent!!
                 HostConsoleBottomSheet(
-                    event = activeEvent!!,
+                    event = currentEvent,
                     state = hostConsoleState,
                     onDismiss = viewModel::closeHostConsole,
                     onVerifyPin = viewModel::verifyHostPin,
@@ -535,7 +537,11 @@ private fun SnapRollAuthenticatedApp(
                     onUpdateEventCover = viewModel::updateActiveEventCover,
                     onToggleHidePhoto = viewModel::togglePhotoHiddenByHost,
                     onExportZipUri = viewModel::exportAllPhotosToZip,
-                    onSaveAllToGallery = viewModel::saveAllEventPhotosToGallery
+                    onSaveAllToGallery = viewModel::saveAllEventPhotosToGallery,
+                    onDeleteEvent = {
+                        viewModel.closeHostConsole()
+                        viewModel.deleteEventRoll(currentEvent.eventCode, isHost = true)
+                    }
                 )
             }
         }

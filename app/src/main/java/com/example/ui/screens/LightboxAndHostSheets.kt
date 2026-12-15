@@ -62,6 +62,7 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.Wifi
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -73,6 +74,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -710,7 +712,8 @@ fun HostConsoleBottomSheet(
     onUpdateEventCover: (Uri?) -> Unit,
     onToggleHidePhoto: (EventPhotoDoc) -> Unit,
     onExportZipUri: (android.net.Uri) -> Unit,
-    onSaveAllToGallery: () -> Unit
+    onSaveAllToGallery: () -> Unit,
+    onDeleteEvent: () -> Unit
 ) {
     val context = LocalContext.current
     val strings = LocalAppStrings.current
@@ -719,6 +722,7 @@ fun HostConsoleBottomSheet(
     val accentGlow = bgTheme.resolvedAccentGlow()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var pendingExportAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var showDeleteConfirm by remember { mutableStateOf(false) }
 
     val notifLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -1179,8 +1183,103 @@ fun HostConsoleBottomSheet(
                     }
                 }
 
+                // Danger Zone: Permanently Delete Event Roll
+                item {
+                    LiquidGlassSurface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 6.dp),
+                        shape = RoundedCornerShape(20.dp),
+                        contentPadding = PaddingValues(16.dp)
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text(
+                                text = strings.deleteEventDangerSection,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = CrimsonError
+                            )
+                            Text(
+                                text = strings.deleteEventHostBody(event.title, event.eventCode),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = SilverMist
+                            )
+                            OutlinedButton(
+                                onClick = { showDeleteConfirm = true },
+                                enabled = !isExporting,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("host_delete_event_button"),
+                                shape = RoundedCornerShape(12.dp),
+                                border = androidx.compose.foundation.BorderStroke(1.dp, CrimsonError.copy(alpha = 0.7f))
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.DeleteOutline,
+                                    contentDescription = null,
+                                    tint = CrimsonError,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.size(8.dp))
+                                Text(
+                                    text = strings.deleteEventAction,
+                                    color = CrimsonError,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+                }
+
                 item { Spacer(Modifier.height(16.dp)) }
             }
         }
+    }
+
+    if (showDeleteConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDeleteConfirm = false },
+            containerColor = SmokedCarbon,
+            titleContentColor = PureFrost,
+            textContentColor = SilverMist,
+            title = {
+                Text(
+                    text = strings.deleteEventHostTitle,
+                    style = MaterialTheme.typography.titleLarge,
+                    color = PureFrost
+                )
+            },
+            text = {
+                Text(
+                    text = strings.deleteEventHostBody(event.title, event.eventCode),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = SilverMist
+                )
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showDeleteConfirm = false },
+                    modifier = Modifier.testTag("host_cancel_delete_event_button")
+                ) {
+                    Text(strings.cancelButton, color = SilverMist)
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showDeleteConfirm = false
+                        onDeleteEvent()
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = CrimsonError,
+                        contentColor = PureFrost
+                    ),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.testTag("host_confirm_delete_event_button")
+                ) {
+                    Text(strings.deleteEventAction, fontWeight = FontWeight.Bold)
+                }
+            }
+        )
     }
 }

@@ -1109,6 +1109,27 @@
           <div style="font-size:14px; font-weight:700;" id="hostModHeading">Frame Moderation (0)</div>
           <div id="hostModList" style="display:flex; flex-direction:column; gap:8px;"></div>
         </div>
+
+        <!-- Danger Zone: Delete Event Roll -->
+        <div class="glass" style="border-radius:20px; padding:14px; border-color:rgba(244,63,94,0.42); display:flex; flex-direction:column; gap:10px;">
+          <div style="font-size:13.5px; font-weight:700; color:var(--crimson);" id="hostDangerTitle">Danger Zone</div>
+          <div style="font-size:12.5px; color:var(--muted); line-height:1.45;" id="hostDangerBody">Permanently delete this event roll and all shared photos for everyone.</div>
+          <button id="hostDeleteEventBtn" class="outline-btn" style="min-height:46px; border-color:rgba(244,63,94,0.65); color:var(--crimson); font-weight:700;" type="button">Delete Event Roll</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- D2. Delete Event Roll Confirmation Modal -->
+  <div id="deleteEventModal" class="sheet-backdrop" style="align-items:center; justify-content:center; padding:18px;">
+    <div class="sheet-panel" style="border-radius:26px; max-width:440px; border:1px solid rgba(244,63,94,0.38);">
+      <div style="display:flex; flex-direction:column; gap:10px;">
+        <div class="sheet-title" id="deleteEventModalTitle">Delete this Event Roll?</div>
+        <div style="font-size:13.5px; color:var(--muted); line-height:1.5;" id="deleteEventModalBody"></div>
+        <div style="display:flex; gap:10px; justify-content:flex-end; margin-top:8px;">
+          <button id="deleteEventCancelBtn" class="outline-btn" style="min-height:44px; padding:0 18px;" type="button">Cancel</button>
+          <button id="deleteEventConfirmBtn" class="primary-btn" style="min-height:44px; padding:0 18px; background:var(--crimson); box-shadow:0 8px 20px rgba(244,63,94,0.35);" type="button">Delete Event Roll</button>
+        </div>
       </div>
     </div>
   </div>
@@ -1333,7 +1354,18 @@
         wrongPin: "Incorrect Host PIN",
         eventNotFound: (c) => `No event found for code "${c}"`,
         signedInToast: (n) => `Signed in as ${n} · Cloud sync active`,
-        signedOutToast: "Signed out"
+        signedOutToast: "Signed out",
+        deleteEventAction: "Delete Event Roll",
+        removeRollAction: "Remove Roll",
+        deleteEventHostTitle: "Delete this Event Roll?",
+        deleteEventHostBody: (title, code) => `This permanently deletes "${title}" (${code}) and its shared photos for everyone. This cannot be undone.`,
+        removeEventGuestTitle: "Remove Event Roll?",
+        removeEventGuestBody: (title, code) => `Remove "${title}" (${code}) from your Event Rolls list? You can always rejoin later using the code.`,
+        dangerZone: "Danger Zone",
+        dangerHint: "Permanently delete this event roll and all shared photos for everyone.",
+        deletedRollToast: (c) => `Deleted event roll ${c}`,
+        removedRollToast: (c) => `Removed event roll ${c}`,
+        cancel: "Cancel"
       },
       vi: {
         authHeadline: "Chụp trọn đêm tiệc.\nRửa ảnh cùng nhau.",
@@ -1469,7 +1501,18 @@
         wrongPin: "Mã PIN chủ tiệc không đúng",
         eventNotFound: (c) => `Không tìm thấy sự kiện với mã "${c}"`,
         signedInToast: (n) => `Đã đăng nhập ${n} · Bật đồng bộ đám mây`,
-        signedOutToast: "Đã đăng xuất"
+        signedOutToast: "Đã đăng xuất",
+        deleteEventAction: "Xoá cuộn sự kiện",
+        removeRollAction: "Gỡ cuộn phim",
+        deleteEventHostTitle: "Xoá cuộn sự kiện này?",
+        deleteEventHostBody: (title, code) => `Thao tác này sẽ xoá vĩnh viễn "${title}" (${code}) cùng toàn bộ ảnh chung của sự kiện cho mọi người và không thể hoàn tác.`,
+        removeEventGuestTitle: "Gỡ cuộn sự kiện?",
+        removeEventGuestBody: (title, code) => `Gỡ "${title}" (${code}) khỏi danh sách của bạn? Bạn vẫn có thể tham gia lại bằng mã sự kiện nếu còn mở.`,
+        dangerZone: "Vùng nguy hiểm",
+        dangerHint: "Xoá vĩnh viễn cuộn sự kiện này và toàn bộ ảnh chung cho mọi người.",
+        deletedRollToast: (c) => `Đã xoá cuộn sự kiện ${c}`,
+        removedRollToast: (c) => `Đã gỡ cuộn sự kiện ${c}`,
+        cancel: "Huỷ"
       }
     };
 
@@ -1576,7 +1619,8 @@
       shownCoverForCode: null,
       // Audio
       audioCtx: null,
-      countdownTimer: null
+      countdownTimer: null,
+      pendingDeleteRoll: null
     };
 
     function loadLocalEvents() {
@@ -2004,6 +2048,10 @@
       $("hostBulkExportTitle").textContent = s.bulkExport;
       $("hostExportZipBtn").textContent = s.exportZip;
       $("hostSaveAllBtn").textContent = s.downloadAll;
+      $("hostDangerTitle").textContent = s.dangerZone;
+      $("hostDangerBody").textContent = s.dangerHint;
+      $("hostDeleteEventBtn").textContent = s.deleteEventAction;
+      $("deleteEventCancelBtn").textContent = s.cancel;
       $("queueSheetTitle").textContent = s.queueTitle;
       $("queueRetryBtn").textContent = s.retry;
       $("queueCloseBtn").textContent = s.done;
@@ -2399,10 +2447,100 @@
             <div style="font-size:16px; font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHtml(ev.title || ev.eventCode)}</div>
             <div style="font-size:13px; color:var(--muted);">${escapeHtml(s.shootingAs(ev.nickname || nick))}</div>
           </div>
-          <svg class="ic" viewBox="0 0 24 24"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>
+          <button class="icon-btn glass delete-roll-btn" type="button" aria-label="${escapeHtml(ev.role === "HOST" ? s.deleteEventAction : s.removeRollAction)}" style="width:42px; height:42px; flex-shrink:0; color:var(--crimson); border-color:rgba(244,63,94,0.32);">
+            <svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>
+          </button>
+          <svg class="ic" viewBox="0 0 24 24" style="flex-shrink:0;"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>
         `;
+        const delBtn = card.querySelector(".delete-roll-btn");
+        delBtn.onclick = (e) => {
+          e.stopPropagation();
+          requestDeleteEventRoll({
+            eventCode: ev.eventCode,
+            title: ev.title || ev.eventCode,
+            isHost: ev.role === "HOST"
+          });
+        };
         card.onclick = () => enterEvent(ev.eventCode, ev.nickname || nick);
         list.appendChild(card);
+      }
+    }
+
+    function requestDeleteEventRoll(target) {
+      const s = t();
+      state.pendingDeleteRoll = target;
+      $("deleteEventModalTitle").textContent = target.isHost ? s.deleteEventHostTitle : s.removeEventGuestTitle;
+      $("deleteEventModalBody").textContent = target.isHost
+        ? s.deleteEventHostBody(target.title, target.eventCode)
+        : s.removeEventGuestBody(target.title, target.eventCode);
+      $("deleteEventCancelBtn").textContent = s.cancel;
+      $("deleteEventConfirmBtn").textContent = target.isHost ? s.deleteEventAction : s.removeRollAction;
+      openSheet("deleteEventModal");
+    }
+
+    async function performDeleteEventRoll() {
+      const target = state.pendingDeleteRoll;
+      if (!target) return;
+      const code = normalizeCode(target.eventCode);
+      const isHost = Boolean(target.isHost);
+      const btn = $("deleteEventConfirmBtn");
+      btn.disabled = true;
+      try {
+        if (state.user && state.fbDb && state.fbMod) {
+          const { collection, doc, getDoc, getDocs, query, where, limit, writeBatch, deleteDoc } = state.fbMod;
+          const uid = state.user.uid;
+          if (isHost) {
+            const evRef = doc(state.fbDb, "events", code);
+            const evSnap = await getDoc(evRef);
+            if (evSnap.exists() && evSnap.data().hostUid === uid) {
+              for (let g = 0; g < 10; g++) {
+                const pSnap = await getDocs(query(collection(state.fbDb, "events", code, "photos"), where("hostUid", "==", uid), limit(40)));
+                if (pSnap.empty) break;
+                const batch = writeBatch(state.fbDb);
+                pSnap.docs.forEach((d) => {
+                  batch.delete(d.ref);
+                  batch.delete(doc(state.fbDb, "events", code, "photoPayloads", d.id));
+                });
+                await batch.commit();
+                if (pSnap.size < 40) break;
+              }
+              await deleteDoc(evRef);
+            }
+          }
+          await deleteDoc(doc(state.fbDb, "users", uid, "joinedEvents", code));
+        }
+
+        // Remove local cached event and local IndexedDB shots for this event code
+        if (state.localEvents[code]) {
+          delete state.localEvents[code];
+          saveLocalEvents();
+        }
+        const toDelete = state.localShots.filter((x) => x.eventCode === code);
+        for (const sItem of toDelete) {
+          await idbDeleteShot(sItem.photoId);
+        }
+        state.localShots = state.localShots.filter((x) => x.eventCode !== code);
+        state.joinedEvents = state.joinedEvents.filter((x) => x.eventCode !== code);
+
+        if (normalizeCode(state.prefs.lastEventCode) === code) {
+          updatePreferences({ lastEventCode: "" });
+        }
+
+        closeSheet("deleteEventModal");
+        closeSheet("hostConsoleSheet");
+        state.pendingDeleteRoll = null;
+
+        if (state.activeEvent?.eventCode === code) {
+          exitEvent();
+        } else {
+          renderHub();
+        }
+        showToast(isHost ? t().deletedRollToast(code) : t().removedRollToast(code));
+      } catch (err) {
+        console.error("Delete event roll failed:", err);
+        showToast(err?.message || "Could not delete event roll");
+      } finally {
+        btn.disabled = false;
       }
     }
 
@@ -4129,6 +4267,19 @@
         closeSheet("hostConsoleSheet");
         await exportPhotosList(visible, false);
       };
+      $("hostDeleteEventBtn").onclick = () => {
+        if (!state.activeEvent) return;
+        requestDeleteEventRoll({
+          eventCode: state.activeEvent.eventCode,
+          title: state.activeEvent.title || state.activeEvent.eventCode,
+          isHost: true
+        });
+      };
+      $("deleteEventCancelBtn").onclick = () => {
+        state.pendingDeleteRoll = null;
+        closeSheet("deleteEventModal");
+      };
+      $("deleteEventConfirmBtn").onclick = performDeleteEventRoll;
 
       // Queue Sheet & Cover Splash & Lightbox
       $("queueCloseBtn").onclick = () => closeSheet("queueSheet");
@@ -4139,7 +4290,7 @@
       $("lbDownloadBtn").onclick = () => { if (state.lightboxPhoto) exportPhotosList([state.lightboxPhoto], false); };
 
       // Close sheet on backdrop tap
-      ["hostCreateSheet", "appearanceSheet", "qrPassModal", "hostConsoleSheet", "queueSheet"].forEach((id) => {
+      ["hostCreateSheet", "appearanceSheet", "qrPassModal", "hostConsoleSheet", "deleteEventModal", "queueSheet"].forEach((id) => {
         $(id).onclick = (e) => { if (e.target === $(id)) closeSheet(id); };
       });
 

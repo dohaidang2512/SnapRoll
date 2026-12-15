@@ -183,7 +183,16 @@ data class AppStrings(
     val geminiCopyCaption: String,
     val geminiCopiedToast: String,
     val geminiAnalyzingPhoto: String,
-    val geminiCaptionButton: String
+    val geminiCaptionButton: String,
+    // Delete Event Roll
+    val deleteEventAction: String,
+    val removeRollAction: String,
+    val deleteEventHostTitle: String,
+    val deleteEventHostBody: (String, String) -> String,
+    val removeEventGuestTitle: String,
+    val removeEventGuestBody: (String, String) -> String,
+    val deleteEventDangerSection: String,
+    val cancelButton: String
 )
 
 val EnglishStrings = AppStrings(
@@ -351,7 +360,15 @@ val EnglishStrings = AppStrings(
     geminiCopyCaption = "Copy Caption",
     geminiCopiedToast = "Copied to clipboard",
     geminiAnalyzingPhoto = "Gemini is reading this frame…",
-    geminiCaptionButton = "AI Caption"
+    geminiCaptionButton = "AI Caption",
+    deleteEventAction = "Delete Event Roll",
+    removeRollAction = "Remove Roll",
+    deleteEventHostTitle = "Delete this Event Roll?",
+    deleteEventHostBody = { title, code -> "This permanently deletes \"$title\" ($code) and its shared photos for everyone. This cannot be undone." },
+    removeEventGuestTitle = "Remove Event Roll?",
+    removeEventGuestBody = { title, code -> "Remove \"$title\" ($code) from your Event Rolls list? You can always rejoin later using the code." },
+    deleteEventDangerSection = "Danger Zone",
+    cancelButton = "Cancel"
 )
 
 val VietnameseStrings = AppStrings(
@@ -519,7 +536,15 @@ val VietnameseStrings = AppStrings(
     geminiCopyCaption = "Chép Caption",
     geminiCopiedToast = "Đã sao chép vào bộ nhớ tạm",
     geminiAnalyzingPhoto = "Gemini đang phân tích khung hình…",
-    geminiCaptionButton = "AI Caption"
+    geminiCaptionButton = "AI Caption",
+    deleteEventAction = "Xoá cuộn sự kiện",
+    removeRollAction = "Gỡ cuộn phim",
+    deleteEventHostTitle = "Xoá cuộn sự kiện này?",
+    deleteEventHostBody = { title, code -> "Thao tác này sẽ xoá vĩnh viễn \"$title\" ($code) cùng toàn bộ ảnh chung của sự kiện cho mọi người và không thể hoàn tác." },
+    removeEventGuestTitle = "Gỡ cuộn sự kiện?",
+    removeEventGuestBody = { title, code -> "Gỡ \"$title\" ($code) khỏi danh sách của bạn? Bạn vẫn có thể tham gia lại bằng mã sự kiện nếu còn mở." },
+    deleteEventDangerSection = "Vùng nguy hiểm",
+    cancelButton = "Huỷ"
 )
 
 fun stringsFor(language: AppLanguage): AppStrings = when (language) {
