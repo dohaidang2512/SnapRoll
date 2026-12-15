@@ -2116,26 +2116,68 @@
 
     function formatAuthError(err) {
       const code = err?.code || "";
+      const isVi = state.prefs.language === "vi";
       if (code === "auth/unauthorized-domain") {
-        return `Domain "${window.location.hostname}" is not authorized in Firebase Console yet. Add it under Firebase Console → Authentication → Settings → Authorized domains, or tap "Continue as Local Guest" below.`;
+        const host = window.location.hostname;
+        return {
+          unauthorizedDomain: host,
+          text: isVi
+            ? `Tên miền "${host}" chưa được cấp phép trong Firebase Auth. Hãy thêm tên miền này tại Firebase Console → Authentication → Settings → Authorized domains, rồi tải lại trang để đăng nhập Google.`
+            : `Domain "${host}" is not authorized in Firebase Auth yet. Add it under Firebase Console → Authentication → Settings → Authorized domains, then refresh to sign in with Google.`
+        };
       }
       if (code === "auth/popup-closed-by-user" || code === "auth/cancelled-popup-request") {
-        return state.prefs.language === "vi" ? "Đăng nhập Google đã bị huỷ." : "Google Sign-In was cancelled.";
+        return { text: isVi ? "Đăng nhập Google đã bị huỷ." : "Google Sign-In was cancelled." };
       }
-      return err?.message || "Google Sign-In failed.";
+      return { text: err?.message || (isVi ? "Đăng nhập Google thất bại." : "Google Sign-In failed.") };
     }
 
-    function showAuthError(msg) {
+    function showAuthError(payload) {
       const box = $("authErrorBox");
-      if (!msg) { box.classList.add("hidden"); box.textContent = ""; return; }
-      box.textContent = msg;
+      if (!payload) { box.classList.add("hidden"); box.textContent = ""; return; }
+      const info = typeof payload === "string" ? { text: payload } : payload;
+      box.replaceChildren();
+      const msgEl = document.createElement("div");
+      msgEl.textContent = info.text || "";
+      box.appendChild(msgEl);
+      if (info.unauthorizedDomain) {
+        const isVi = state.prefs.language === "vi";
+        const row = document.createElement("div");
+        row.style.cssText = "display:flex;flex-wrap:wrap;gap:8px;margin-top:10px;";
+
+        const copyBtn = document.createElement("button");
+        copyBtn.type = "button";
+        copyBtn.className = "glass-btn";
+        copyBtn.style.cssText = "padding:7px 12px;font-size:12px;min-height:34px;";
+        copyBtn.textContent = isVi ? `Chép "${info.unauthorizedDomain}"` : `Copy "${info.unauthorizedDomain}"`;
+        copyBtn.addEventListener("click", () => {
+          navigator.clipboard?.writeText(info.unauthorizedDomain).catch(() => {});
+          showToast(isVi ? `Đã chép ${info.unauthorizedDomain}` : `Copied ${info.unauthorizedDomain}`);
+        });
+
+        const link = document.createElement("a");
+        link.href = `https://console.firebase.google.com/project/${FIREBASE_WEB_CONFIG.projectId}/authentication/settings`;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        link.className = "glass-btn";
+        link.style.cssText = "padding:7px 12px;font-size:12px;min-height:34px;text-decoration:none;border-color:rgba(255,46,84,0.48);color:#fff;";
+        link.textContent = isVi ? "Mở Firebase Console ↗" : "Open Firebase Console ↗";
+
+        row.appendChild(copyBtn);
+        row.appendChild(link);
+        box.appendChild(row);
+      }
       box.classList.remove("hidden");
     }
 
     async function handleGoogleSignIn() {
       showAuthError("");
       if (!state.fbReady || !state.fbAuth || !state.fbMod) {
-        showAuthError("Firebase Auth could not load (check internet connection), or continue as Local Guest.");
+        showAuthError(
+          state.prefs.language === "vi"
+            ? "Không thể tải Firebase Auth (kiểm tra kết nối mạng), hoặc chọn Tiếp tục không đăng nhập bên dưới."
+            : "Firebase Auth could not load (check internet connection), or continue as Local Guest."
+        );
         return;
       }
       const btn = $("googleSignInBtn");
@@ -2145,9 +2187,10 @@
         provider.setCustomParameters({ prompt: "select_account" });
         await state.fbMod.signInWithPopup(state.fbAuth, provider);
       } catch (err) {
-        if (err?.code === "auth/popup-blocked") {
+        if (err?.code === "auth/popup-blocked" || err?.code === "auth/operation-not-supported-in-this-environment") {
           try {
             const provider = new state.fbMod.GoogleAuthProvider();
+            provider.setCustomParameters({ prompt: "select_account" });
             await state.fbMod.signInWithRedirect(state.fbAuth, provider);
             return;
           } catch (re) {

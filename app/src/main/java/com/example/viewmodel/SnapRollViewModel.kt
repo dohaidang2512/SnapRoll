@@ -1323,6 +1323,6 @@ class SnapRollViewModel(
         const val KEY_CAM_SOUND = "pref_cam_sound"
         const val KEY_SAVED_NICKNAME = "pref_saved_nickname"
         const val KEY_LAST_EVENT_CODE = "pref_last_event_code"
-        const val DEFAULT_PUBLIC_WEB_URL = "https://gen-lang-client-0551619199.web.app"
+        const val DEFAULT_PUBLIC_WEB_URL = "https://snaproll-five.vercel.app"
     }
 }
