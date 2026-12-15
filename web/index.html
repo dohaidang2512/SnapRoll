@@ -4,6 +4,9 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <meta name="theme-color" content="#0A0A0E" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%230A0A0E'/%3E%3Ccircle cx='32' cy='34' r='16' fill='none' stroke='%23E11D48' stroke-width='5'/%3E%3Ccircle cx='32' cy='34' r='7' fill='%23FF2E54'/%3E%3Crect x='42' y='13' width='10' height='5' rx='2.5' fill='%23FF9F1C'/%3E%3C/svg%3E" />
   <title>SnapRoll — Disposable Event Camera</title>
   <style>
     :root {
@@ -54,14 +57,14 @@
       display: flex; align-items: center; justify-content: space-between; gap: 8px;
       margin-bottom: 14px;
     }
-    .brand { display: flex; align-items: center; gap: 10px; }
+    .brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
     .brand-dot {
-      width: 12px; height: 12px; border-radius: 50%;
+      width: 12px; height: 12px; border-radius: 50%; flex-shrink: 0;
       background: var(--accent-glow);
       box-shadow: 0 0 14px var(--accent-glow);
     }
-    .brand-title { font-size: 18px; font-weight: 800; letter-spacing: -0.02em; }
-    .brand-sub { font-size: 12px; color: var(--muted); }
+    .brand-title { font-size: 18px; font-weight: 800; letter-spacing: -0.02em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .brand-sub { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .pill-btn {
       display: inline-flex; align-items: center; justify-content: center; gap: 6px;
       min-height: 40px; padding: 0 14px; border-radius: 999px;
@@ -107,6 +110,7 @@
       box-shadow: 0 20px 50px rgba(0,0,0,0.65);
     }
     #cameraVideo { width: 100%; height: 100%; object-fit: cover; display: block; }
+    #cameraVideo.mirrored { transform: scaleX(-1); }
     .vf-fallback {
       position: absolute; inset: 0; display: flex; flex-direction: column;
       align-items: center; justify-content: center; text-align: center;
@@ -175,7 +179,7 @@
       display: inline-flex; align-items: center; gap: 4px; border: none;
       background: rgba(255,255,255,0.08); color: var(--text);
       padding: 6px 10px; border-radius: 999px; font-size: 12px; font-weight: 700;
-      cursor: pointer;
+      cursor: pointer; flex-shrink: 0;
     }
     .heart-btn.liked { background: color-mix(in srgb, var(--accent) 26%, transparent); color: var(--accent-glow); }
     .center-hub-tray {
@@ -213,12 +217,20 @@
       max-width: 90vw; text-align: center;
     }
     .toast.show { transform: translateX(-50%) translateY(0); }
-    .lightbox {
-      position: fixed; inset: 0; z-index: 80; background: rgba(5,5,8,0.95);
+    .lightbox, .modal-backdrop {
+      position: fixed; inset: 0; z-index: 80; background: rgba(5,5,8,0.94);
       display: none; flex-direction: column; justify-content: space-between;
       padding: calc(env(safe-area-inset-top, 16px) + 12px) 16px calc(env(safe-area-inset-bottom, 16px) + 16px);
     }
-    .lightbox.open { display: flex; }
+    .lightbox.open, .modal-backdrop.open { display: flex; }
+    .modal-backdrop { justify-content: center; align-items: center; background: rgba(5,5,8,0.78); }
+    .modal-card { width: min(92vw, 420px); border-radius: 26px; padding: 20px; }
+    .theme-swatches { display: flex; flex-wrap: wrap; gap: 10px; margin: 12px 0 16px; }
+    .swatch {
+      width: 38px; height: 38px; border-radius: 50%; border: 2px solid rgba(255,255,255,0.22);
+      cursor: pointer; transition: transform 0.14s ease, border-color 0.2s ease;
+    }
+    .swatch.active { transform: scale(1.12); border-color: #fff; box-shadow: 0 0 16px rgba(255,255,255,0.35); }
     .lightbox img {
       max-width: 100%; max-height: 70dvh; object-fit: contain; border-radius: 18px;
       margin: auto;
@@ -240,18 +252,19 @@
     <header class="topbar">
       <div class="brand">
         <span class="brand-dot"></span>
-        <div>
+        <div style="min-width:0;">
           <div class="brand-title" id="headerTitle">SnapRoll</div>
           <div class="brand-sub mono" id="headerSubtitle">35MM WEB CAMERA</div>
         </div>
       </div>
-      <div style="display:flex; gap:8px; align-items:center;">
+      <div style="display:flex; gap:8px; align-items:center; flex-shrink:0;">
+        <button id="themeOpenTopBtn" class="pill-btn glass" type="button" aria-label="Theme">🎨</button>
         <button id="langBtn" class="pill-btn glass mono" type="button">EN</button>
         <button id="shotBadge" class="pill-btn glass mono hidden" type="button">27/27</button>
       </div>
     </header>
 
-    <!-- Guest Onboarding Card with Event Start Cover -->
+    <!-- Guest Onboarding Card with Editable Event Start Cover -->
     <section id="joinSection" class="card glass" style="margin-top: 12px;">
       <div id="eventCoverWrap" class="cover-hero hidden">
         <img id="eventCoverImg" alt="Event start cover" />
@@ -270,6 +283,11 @@
           <label style="display:block; font-size:12px; color:var(--muted); margin-bottom:6px;" id="lblNick">Your Nickname</label>
           <input id="nickInput" class="input-field" maxlength="30" placeholder="Minh / Alex..." />
         </div>
+        <div style="display:flex; gap:8px;">
+          <button id="pickCoverBtn" class="pill-btn glass" type="button" style="flex:1;">🖼️ <span id="pickCoverTxt">Event Cover</span></button>
+          <button id="clearCoverBtn" class="pill-btn glass hidden" type="button">✕</button>
+        </div>
+        <input id="coverFileInput" type="file" accept="image/*" class="hidden" />
         <button id="joinBtn" class="primary-btn" type="button">Load Film Roll</button>
       </div>
     </section>
@@ -338,6 +356,9 @@
     <button id="sortBtn" class="pill-btn glass gal-tool hidden" type="button">Newest</button>
     <button id="selectModeBtn" class="pill-btn glass gal-tool hidden" type="button">☑ Select</button>
     <button id="refreshBtn" class="pill-btn glass gal-tool hidden" type="button">↻ Refresh</button>
+    <!-- Shared Tags -->
+    <button id="hubThemeBtn" class="pill-btn glass" type="button">🎨 Theme</button>
+    <button id="hubSwitchEventBtn" class="pill-btn glass" type="button">↩ Event</button>
   </div>
 
   <!-- Multi-Select Download Floating Bar -->
@@ -353,6 +374,23 @@
     <button id="centerHubBtn" class="center-hub-btn" type="button" aria-label="Controls">⚙</button>
     <button id="tabGalBtn" class="pill-btn" type="button" style="background:transparent; border:none;">🖼️ <span id="tabGalTxt">Gallery</span></button>
   </nav>
+
+  <!-- Theme Customizer Modal -->
+  <div id="themeModal" class="modal-backdrop">
+    <div class="modal-card glass-deep">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+        <div style="font-size:18px; font-weight:800;" id="themeModalTitle">Theme & Appearance</div>
+        <button id="themeCloseBtn" class="pill-btn glass" type="button">✕</button>
+      </div>
+      <div style="font-size:12px; color:var(--muted);" id="themePickLabel">Background Mood & Accent</div>
+      <div class="theme-swatches" id="themeSwatches"></div>
+      <div style="display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:16px;">
+        <label for="customAccentInput" style="font-size:13px; color:var(--muted);" id="customColorLbl">Custom Accent</label>
+        <input id="customAccentInput" type="color" value="#E11D48" style="width:46px; height:36px; border:none; border-radius:10px; background:transparent; cursor:pointer;" />
+      </div>
+      <button id="themeDoneBtn" class="primary-btn" type="button">Done</button>
+    </div>
+  </div>
 
   <!-- Fullscreen Lightbox -->
   <div id="lightbox" class="lightbox">
@@ -379,6 +417,7 @@
         desc: "Enter your nickname to load your disposable 35mm film roll right in your browser.",
         code: "Event Code",
         nick: "Your Nickname",
+        pickCover: "Event Start Cover",
         loadRoll: "Start Shooting",
         flashOff: "⚡ Off",
         flashOn: "⚡ Screen",
@@ -397,6 +436,12 @@
         mostLiked: "Most Liked",
         selectBtn: "☑ Select",
         refreshBtn: "↻ Refresh",
+        themeBtn: "🎨 Theme",
+        switchEventBtn: "↩ Event",
+        themeTitle: "Theme & Appearance",
+        themePick: "Background Mood & Accent",
+        customColor: "Custom Accent",
+        done: "Done",
         selectAll: "All",
         downloadSel: (n) => `⬇ Download (${n})`,
         downloading: (i, t) => `Downloading ${i} of ${t}…`,
@@ -407,10 +452,10 @@
         darkroomBody: "All guest frames are safely queued and will unlock together when the timer hits zero.",
         keepShooting: "Keep Shooting",
         savePhoto: "Save Photo",
-        syncOk: "Sync",
-        queued: (n) => `${n} queued`,
+        syncOk: "Saved",
+        queued: (n) => `${n} saved`,
         captured: (n) => `Frame #${n} uploaded!`,
-        capturedOffline: (n) => `Frame #${n} saved locally — will sync soon`,
+        capturedLocal: (n) => `Frame #${n} saved to your film roll!`,
         rollDone: (m) => `Your film roll is complete (${m}/${m})`,
         enterNick: "Please enter your nickname"
       },
@@ -421,6 +466,7 @@
         desc: "Nhập biệt danh để nhận cuộn phim 35mm dùng một lần ngay trên trình duyệt của bạn.",
         code: "Mã sự kiện",
         nick: "Biệt danh của bạn",
+        pickCover: "Ảnh bìa sự kiện",
         loadRoll: "Bắt đầu chụp",
         flashOff: "⚡ Tắt",
         flashOn: "⚡ Sáng màn",
@@ -439,6 +485,12 @@
         mostLiked: "Yêu thích nhất",
         selectBtn: "☑ Chọn ảnh",
         refreshBtn: "↻ Làm mới",
+        themeBtn: "🎨 Giao diện",
+        switchEventBtn: "↩ Sự kiện",
+        themeTitle: "Tuỳ chỉnh giao diện",
+        themePick: "Màu nền & điểm nhấn",
+        customColor: "Màu nhấn tuỳ chọn",
+        done: "Xong",
         selectAll: "Tất cả",
         downloadSel: (n) => `⬇ Tải về (${n})`,
         downloading: (i, t) => `Đang tải ảnh ${i}/${t}…`,
@@ -449,14 +501,23 @@
         darkroomBody: "Ảnh của tất cả khách mời đã được lưu an toàn và sẽ mở khoá đồng loạt khi đồng hồ về 0.",
         keepShooting: "Chụp tiếp",
         savePhoto: "Lưu ảnh",
-        syncOk: "Đồng bộ",
-        queued: (n) => `${n} đang chờ`,
+        syncOk: "Đã lưu",
+        queued: (n) => `${n} ảnh`,
         captured: (n) => `Đã chụp & tải lên kiểu #${n}!`,
-        capturedOffline: (n) => `Đã lưu tạm kiểu #${n} — sẽ tự đồng bộ`,
+        capturedLocal: (n) => `Đã lưu kiểu #${n} vào cuộn phim của bạn!`,
         rollDone: (m) => `Bạn đã chụp hết cuộn phim (${m}/${m})`,
         enterNick: "Vui lòng nhập biệt danh của bạn"
       }
     };
+
+    const THEME_PRESETS = [
+      { id: "ruby", bgTop: "#1A0A10", bgBot: "#070709", accent: "#E11D48", glow: "#FF2E54" },
+      { id: "cobalt", bgTop: "#091326", bgBot: "#06080E", accent: "#3B82F6", glow: "#60A5FA" },
+      { id: "emerald", bgTop: "#081C15", bgBot: "#060A09", accent: "#10B981", glow: "#34D399" },
+      { id: "amber", bgTop: "#1F1408", bgBot: "#090806", accent: "#F59E0B", glow: "#FBBF24" },
+      { id: "violet", bgTop: "#160D24", bgBot: "#07060B", accent: "#8B5CF6", glow: "#A78BFA" },
+      { id: "mono", bgTop: "#17171B", bgBot: "#070709", accent: "#D4D4D8", glow: "#F4F4F5" }
+    ];
 
     const PRESETS = [
       { id: "NO_FILTER", labelKey: "noFilter", css: "none" },
@@ -466,16 +527,117 @@
       { id: "RUBY_NOIR", label: "Ruby Noir", css: "contrast(1.18) saturate(1.12) sepia(0.14) hue-rotate(-14deg)" }
     ];
 
+    function extractEventCodeFromUrl() {
+      const p = new URLSearchParams(location.search);
+      const queryCode = (p.get("code") || "").trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
+      if (queryCode) return queryCode.slice(0, 12);
+      // Support clean paths like /SNAP27 or /event/SNAP27 on Vercel
+      const segments = location.pathname.split("/").filter(Boolean);
+      if (segments.length >= 2 && segments[0].toLowerCase() === "event") {
+        return segments[1].toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 12);
+      }
+      if (segments.length === 1 && !segments[0].includes(".") && segments[0].length >= 4 && segments[0].length <= 12) {
+        return segments[0].toUpperCase().replace(/[^A-Z0-9]/g, "");
+      }
+      return "";
+    }
+
+    function isLikelyLocalHostApi() {
+      const params = new URLSearchParams(location.search);
+      if (params.get("hostApi") === "1") return true;
+      const host = location.hostname;
+      return (
+        host === "localhost" ||
+        host === "127.0.0.1" ||
+        /^192\.168\.\d+\.\d+$/.test(host) ||
+        /^10\.\d+\.\d+\.\d+$/.test(host) ||
+        /^172\.(1[6-9]|2\d|3[0-1])\.\d+\.\d+$/.test(host)
+      );
+    }
+
+    // IndexedDB persistence so guests on Vercel never hit localStorage 5MB quota
+    const IDB_NAME = "snaproll_web_db";
+    const IDB_STORE = "photos";
+    let dbPromise = null;
+
+    function openPhotoDb() {
+      if (dbPromise) return dbPromise;
+      dbPromise = new Promise((resolve) => {
+        if (!window.indexedDB) { resolve(null); return; }
+        try {
+          const req = indexedDB.open(IDB_NAME, 1);
+          req.onupgradeneeded = () => {
+            const db = req.result;
+            if (!db.objectStoreNames.contains(IDB_STORE)) {
+              db.createObjectStore(IDB_STORE, { keyPath: "id" });
+            }
+          };
+          req.onsuccess = () => resolve(req.result);
+          req.onerror = () => resolve(null);
+        } catch (_) {
+          resolve(null);
+        }
+      });
+      return dbPromise;
+    }
+
+    async function idbPutPhoto(photo) {
+      const db = await openPhotoDb();
+      if (!db) return;
+      return new Promise((resolve) => {
+        try {
+          const tx = db.transaction(IDB_STORE, "readwrite");
+          tx.objectStore(IDB_STORE).put(photo);
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => resolve();
+        } catch (_) { resolve(); }
+      });
+    }
+
+    async function idbGetAllPhotos() {
+      const db = await openPhotoDb();
+      if (!db) return [];
+      return new Promise((resolve) => {
+        try {
+          const tx = db.transaction(IDB_STORE, "readonly");
+          const req = tx.objectStore(IDB_STORE).getAll();
+          req.onsuccess = () => resolve(req.result || []);
+          req.onerror = () => resolve([]);
+        } catch (_) { resolve([]); }
+      });
+    }
+
     const params = new URLSearchParams(location.search);
     let lang = params.get("lang") || localStorage.getItem("sr_lang") || "en";
     if (!I18N[lang]) lang = "en";
-    if (params.get("accent")) {
-      document.documentElement.style.setProperty("--accent", params.get("accent"));
-      document.documentElement.style.setProperty("--accent-glow", params.get("accent"));
+
+    function applyThemeColors(bgTop, bgBot, accent, glow) {
+      if (bgTop) document.documentElement.style.setProperty("--bg-top", bgTop);
+      if (bgBot) document.documentElement.style.setProperty("--bg-bottom", bgBot);
+      if (/^#[0-9A-Fa-f]{6}$/.test(accent || "")) {
+        document.documentElement.style.setProperty("--accent", accent);
+        document.documentElement.style.setProperty("--accent-glow", glow && /^#[0-9A-Fa-f]{6}$/.test(glow) ? glow : accent);
+        const colorInput = document.getElementById("customAccentInput");
+        if (colorInput) colorInput.value = accent;
+      }
     }
 
+    const savedThemeRaw = localStorage.getItem("sr_theme");
+    if (savedThemeRaw) {
+      try {
+        const savedTheme = JSON.parse(savedThemeRaw);
+        applyThemeColors(savedTheme.bgTop, savedTheme.bgBot, savedTheme.accent, savedTheme.glow);
+      } catch (_) {}
+    }
+    const urlAccent = params.get("accent");
+    if (urlAccent && /^#[0-9A-Fa-f]{6}$/.test(urlAccent)) {
+      applyThemeColors(null, null, urlAccent, urlAccent);
+    }
+
+    let sharedAudioCtx = null;
+
     const state = {
-      eventCode: (params.get("code") || "").toUpperCase(),
+      eventCode: extractEventCodeFromUrl(),
       eventTitle: "SnapRoll",
       coverBase64: "",
       maxShots: 27,
@@ -496,8 +658,8 @@
       stream: null,
       liveVideoReady: false,
       photos: [],
+      localPhotos: [],
       likedIds: new Set(JSON.parse(localStorage.getItem("sr_likes") || "[]")),
-      offlineQueue: JSON.parse(localStorage.getItem("sr_queue") || "[]"),
       hasHostApi: false,
       activeLightboxPhoto: null
     };
@@ -520,6 +682,17 @@
       return `${yy}'${mm}'${dd}`;
     }
 
+    function renderCoverPreview() {
+      if (state.coverBase64) {
+        $("eventCoverImg").src = `data:image/jpeg;base64,${state.coverBase64}`;
+        $("eventCoverWrap").classList.remove("hidden");
+        $("clearCoverBtn").classList.remove("hidden");
+      } else {
+        $("eventCoverWrap").classList.add("hidden");
+        $("clearCoverBtn").classList.add("hidden");
+      }
+    }
+
     function applyTranslations() {
       const s = I18N[lang];
       $("langBtn").textContent = lang.toUpperCase();
@@ -529,6 +702,7 @@
       $("joinDesc").textContent = s.desc;
       $("lblCode").textContent = s.code;
       $("lblNick").textContent = s.nick;
+      $("pickCoverTxt").textContent = s.pickCover;
       $("joinBtn").textContent = s.loadRoll;
       $("flashToggleBtn").textContent = state.flash ? s.flashOn : s.flashOff;
       $("dateToggleBtn").textContent = state.dateStamp ? s.dateOn : s.dateOff;
@@ -543,6 +717,12 @@
       $("sortBtn").textContent = state.sort === "newest" ? s.newest : s.mostLiked;
       $("selectModeBtn").textContent = s.selectBtn;
       $("refreshBtn").textContent = s.refreshBtn;
+      $("hubThemeBtn").textContent = s.themeBtn;
+      $("hubSwitchEventBtn").textContent = s.switchEventBtn;
+      $("themeModalTitle").textContent = s.themeTitle;
+      $("themePickLabel").textContent = s.themePick;
+      $("customColorLbl").textContent = s.customColor;
+      $("themeDoneBtn").textContent = s.done;
       $("selectAllBtn").textContent = s.selectAll;
       $("downloadSelectedBtn").textContent = s.downloadSel(state.selectedIds.size);
       $("emptyTitle").textContent = s.emptyTitle;
@@ -563,8 +743,8 @@
 
     function updateQueueBadge() {
       const s = I18N[lang];
-      const n = state.offlineQueue.length;
-      $("queueBadgeBtn").textContent = n > 0 ? s.queued(n) : s.syncOk;
+      const unsynced = state.localPhotos.filter((p) => !p.synced && p.eventCode === state.eventCode).length;
+      $("queueBadgeBtn").textContent = unsynced > 0 ? s.queued(unsynced) : s.syncOk;
     }
 
     function setHubOpen(open) {
@@ -585,6 +765,23 @@
       $("selectDownloadBar").classList.toggle("hidden", !enabled);
       $("downloadSelectedBtn").textContent = I18N[lang].downloadSel(state.selectedIds.size);
       renderGalleryGrid();
+    }
+
+    function renderThemeSwatches() {
+      const wrap = $("themeSwatches");
+      wrap.innerHTML = "";
+      THEME_PRESETS.forEach((tp) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "swatch";
+        btn.style.background = `radial-gradient(circle at 30% 30%, ${tp.glow}, ${tp.accent} 58%, ${tp.bgTop})`;
+        btn.onclick = () => {
+          applyThemeColors(tp.bgTop, tp.bgBot, tp.accent, tp.glow);
+          localStorage.setItem("sr_theme", JSON.stringify(tp));
+          renderThemeSwatches();
+        };
+        wrap.appendChild(btn);
+      });
     }
 
     function renderPresets() {
@@ -609,25 +806,34 @@
     function playShutterSound() {
       try {
         if (navigator.vibrate) navigator.vibrate([20, 30, 15]);
-        const ctx = new (window.AudioContext || window.webkitAudioContext)();
-        const buf = ctx.createBuffer(1, ctx.sampleRate * 0.06, ctx.sampleRate);
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (!AudioCtx) return;
+        if (!sharedAudioCtx) sharedAudioCtx = new AudioCtx();
+        if (sharedAudioCtx.state === "suspended") sharedAudioCtx.resume();
+        const buf = sharedAudioCtx.createBuffer(1, sharedAudioCtx.sampleRate * 0.06, sharedAudioCtx.sampleRate);
         const data = buf.getChannelData(0);
         for (let i = 0; i < data.length; i++) {
-          data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (ctx.sampleRate * 0.014));
+          data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (sharedAudioCtx.sampleRate * 0.014));
         }
-        const src = ctx.createBufferSource();
+        const src = sharedAudioCtx.createBufferSource();
         src.buffer = buf;
-        const gain = ctx.createGain();
+        const gain = sharedAudioCtx.createGain();
         gain.gain.value = 0.25;
-        src.connect(gain).connect(ctx.destination);
+        src.connect(gain).connect(sharedAudioCtx.destination);
         src.start();
       } catch (_) {}
     }
 
     async function fetchEventInfo() {
+      // Only probe /api/event when running against the Android LAN GuestWebServer (prevents 404 on Vercel static hosting)
+      if (!isLikelyLocalHostApi()) {
+        state.hasHostApi = false;
+        return;
+      }
       try {
         const res = await fetch("/api/event", { cache: "no-store" });
-        if (!res.ok) return;
+        const ct = (res.headers.get("content-type") || "").toLowerCase();
+        if (!res.ok || !ct.includes("application/json")) return;
         const data = await res.json();
         state.hasHostApi = true;
         if (data.eventCode) state.eventCode = data.eventCode;
@@ -637,12 +843,10 @@
         if (data.revealAtEpochMs) state.revealAtEpochMs = Number(data.revealAtEpochMs);
         if (data.coverBase64) {
           state.coverBase64 = data.coverBase64;
-          $("eventCoverImg").src = `data:image/jpeg;base64,${data.coverBase64}`;
-          $("eventCoverWrap").classList.remove("hidden");
+          renderCoverPreview();
         }
-        if (data.accentColor) {
-          document.documentElement.style.setProperty("--accent", data.accentColor);
-          document.documentElement.style.setProperty("--accent-glow", data.accentColor);
+        if (data.accentColor && /^#[0-9A-Fa-f]{6}$/.test(data.accentColor)) {
+          applyThemeColors(null, null, data.accentColor, data.accentColor);
         }
         $("headerTitle").textContent = state.eventTitle || "SnapRoll";
         $("codeInput").value = state.eventCode;
@@ -658,6 +862,8 @@
         state.stream = null;
       }
       state.liveVideoReady = false;
+      const v = $("cameraVideo");
+      v.classList.toggle("mirrored", state.facingMode === "user");
       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
         $("cameraFallback").classList.remove("hidden");
         return;
@@ -668,7 +874,6 @@
           audio: false
         });
         state.stream = stream;
-        const v = $("cameraVideo");
         v.srcObject = stream;
         await v.play();
         state.liveVideoReady = true;
@@ -676,6 +881,14 @@
       } catch (_) {
         $("cameraFallback").classList.remove("hidden");
       }
+    }
+
+    function stopLiveCamera() {
+      if (state.stream) {
+        state.stream.getTracks().forEach((t) => t.stop());
+        state.stream = null;
+      }
+      state.liveVideoReady = false;
     }
 
     function applyFilmGrading(ctx, w, h, presetId, stampText) {
@@ -779,7 +992,9 @@
       localStorage.setItem(`sr_shots_${state.eventCode}`, String(state.shotsTaken));
       updateShotCounter();
 
-      const payload = {
+      const nowMs = Date.now();
+      const record = {
+        id: `local_${nowMs}_${Math.random().toString(36).slice(2, 7)}`,
         eventCode: state.eventCode,
         guestName: state.nickname,
         preset: state.preset,
@@ -790,24 +1005,22 @@
         height: processed.height,
         thumbBase64: processed.thumbBase64,
         fullBase64: processed.fullBase64,
-        createdAtMs: Date.now()
+        likeCount: 0,
+        createdAtMs: nowMs,
+        localOnly: true,
+        synced: false
       };
 
-      const ok = await uploadShotPayload(payload);
-      if (ok) {
-        showToast(s.captured(payload.shotNumber));
+      const uploaded = await uploadShotPayload(record);
+      if (uploaded) {
+        record.synced = true;
+        showToast(s.captured(record.shotNumber));
       } else {
-        state.offlineQueue.push(payload);
-        persistQueue();
-        showToast(s.capturedOffline(payload.shotNumber));
+        state.localPhotos.push(record);
+        await idbPutPhoto(record);
+        updateQueueBadge();
+        showToast(s.capturedLocal(record.shotNumber));
       }
-    }
-
-    function persistQueue() {
-      try {
-        localStorage.setItem("sr_queue", JSON.stringify(state.offlineQueue.slice(-12)));
-      } catch (_) {}
-      updateQueueBadge();
     }
 
     async function uploadShotPayload(payload) {
@@ -825,14 +1038,17 @@
     }
 
     async function flushOfflineQueue() {
-      if (!state.hasHostApi || state.offlineQueue.length === 0) return;
-      const remaining = [];
-      for (const item of state.offlineQueue) {
+      if (!state.hasHostApi) return;
+      const pending = state.localPhotos.filter((p) => !p.synced);
+      if (pending.length === 0) return;
+      for (const item of pending) {
         const ok = await uploadShotPayload(item);
-        if (!ok) remaining.push(item);
+        if (ok) {
+          item.synced = true;
+          await idbPutPhoto(item);
+        }
       }
-      state.offlineQueue = remaining;
-      persistQueue();
+      updateQueueBadge();
     }
 
     async function loadGallery() {
@@ -850,29 +1066,22 @@
         try {
           const url = `/api/gallery?filter=${state.filter}&guestName=${encodeURIComponent(state.nickname)}`;
           const res = await fetch(url, { cache: "no-store" });
-          if (res.ok) {
+          const ct = (res.headers.get("content-type") || "").toLowerCase();
+          if (res.ok && ct.includes("application/json")) {
             const data = await res.json();
             remote = data.photos || [];
           }
         } catch (_) {}
       }
 
-      const localMapped = state.offlineQueue
-        .filter((q) => state.filter === "all" || q.guestName === state.nickname)
-        .map((q, idx) => ({
-          id: `local_${idx}_${q.createdAtMs}`,
-          guestName: q.guestName,
-          preset: q.preset,
-          dateStampText: q.dateStampText,
-          shotNumber: q.shotNumber,
-          thumbBase64: q.thumbBase64,
-          fullBase64: q.fullBase64,
-          likeCount: 0,
-          createdAtMs: q.createdAtMs,
-          localOnly: true
-        }));
+      const localFiltered = state.localPhotos.filter(
+        (p) =>
+          !p.synced &&
+          p.eventCode === state.eventCode &&
+          (state.filter === "all" || p.guestName === state.nickname)
+      );
 
-      let merged = [...localMapped, ...remote];
+      const merged = [...localFiltered, ...remote];
       if (state.sort === "most_liked") {
         merged.sort((a, b) => (b.likeCount || 0) - (a.likeCount || 0));
       } else {
@@ -944,7 +1153,8 @@
         if (!photo.localOnly && !photo.fullBase64 && state.hasHostApi) {
           try {
             const res = await fetch(`/api/photo?id=${encodeURIComponent(photo.id)}`);
-            if (res.ok) {
+            const ct = (res.headers.get("content-type") || "").toLowerCase();
+            if (res.ok && ct.includes("application/json")) {
               const data = await res.json();
               if (data.fullBase64) b64 = data.fullBase64;
             }
@@ -963,16 +1173,18 @@
     }
 
     async function toggleLike(photo, btnEl) {
-      if (photo.localOnly) return;
       const liked = !state.likedIds.has(photo.id);
       if (liked) state.likedIds.add(photo.id); else state.likedIds.delete(photo.id);
       localStorage.setItem("sr_likes", JSON.stringify([...state.likedIds]));
       photo.likeCount = Math.max(0, (photo.likeCount || 0) + (liked ? 1 : -1));
       if (btnEl) {
         btnEl.classList.toggle("liked", liked);
-        btnEl.querySelector("span").textContent = photo.likeCount;
+        const span = btnEl.querySelector("span");
+        if (span) span.textContent = photo.likeCount;
       }
-      if (state.hasHostApi) {
+      if (photo.localOnly) {
+        await idbPutPhoto(photo);
+      } else if (state.hasHostApi) {
         try {
           await fetch("/api/like", {
             method: "POST",
@@ -991,13 +1203,15 @@
       $("lbImage").src = thumbUrl;
       $("lbDownloadBtn").href = thumbUrl;
       $("lbDownloadBtn").download = `SnapRoll_${state.eventCode}_${photo.shotNumber}.jpg`;
+      $("lbLikeBtn").classList.toggle("liked", state.likedIds.has(photo.id));
       $("lbLikeBtn").textContent = `♥ ${photo.likeCount || 0}`;
       $("lightbox").classList.add("open");
 
       if (!photo.localOnly && !photo.fullBase64 && state.hasHostApi) {
         try {
           const res = await fetch(`/api/photo?id=${encodeURIComponent(photo.id)}`);
-          if (res.ok) {
+          const ct = (res.headers.get("content-type") || "").toLowerCase();
+          if (res.ok && ct.includes("application/json")) {
             const data = await res.json();
             if (data.fullBase64) {
               const fullUrl = `data:image/jpeg;base64,${data.fullBase64}`;
@@ -1031,6 +1245,18 @@
       flushOfflineQueue();
     }
 
+    function leaveToJoinScreen() {
+      setHubOpen(false);
+      stopLiveCamera();
+      $("cameraSection").classList.add("hidden");
+      $("gallerySection").classList.add("hidden");
+      $("bottomDock").classList.add("hidden");
+      $("selectDownloadBar").classList.add("hidden");
+      $("shotBadge").classList.add("hidden");
+      $("joinSection").classList.remove("hidden");
+      renderCoverPreview();
+    }
+
     function switchTab(tab) {
       state.tab = tab;
       setHubOpen(false);
@@ -1051,8 +1277,50 @@
       applyTranslations();
     };
 
+    const openThemeModal = () => {
+      setHubOpen(false);
+      renderThemeSwatches();
+      $("themeModal").classList.add("open");
+    };
+    $("themeOpenTopBtn").onclick = openThemeModal;
+    $("hubThemeBtn").onclick = openThemeModal;
+    $("themeCloseBtn").onclick = () => $("themeModal").classList.remove("open");
+    $("themeDoneBtn").onclick = () => $("themeModal").classList.remove("open");
+    $("customAccentInput").oninput = (e) => {
+      const hex = e.target.value;
+      applyThemeColors(null, null, hex, hex);
+      localStorage.setItem("sr_theme", JSON.stringify({ bgTop: "#140B10", bgBot: "#070709", accent: hex, glow: hex }));
+    };
+
+    $("pickCoverBtn").onclick = () => $("coverFileInput").click();
+    $("clearCoverBtn").onclick = () => {
+      state.coverBase64 = "";
+      localStorage.removeItem(`sr_cover_${state.eventCode || "DEFAULT"}`);
+      renderCoverPreview();
+    };
+    $("coverFileInput").onchange = (e) => {
+      const file = e.target.files && e.target.files[0];
+      if (!file) return;
+      const img = new Image();
+      img.onload = () => {
+        const c = document.createElement("canvas");
+        const scale = Math.min(1, 720 / Math.max(img.naturalWidth, img.naturalHeight));
+        c.width = Math.max(160, Math.round(img.naturalWidth * scale));
+        c.height = Math.max(160, Math.round(img.naturalHeight * scale));
+        c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+        const b64 = c.toDataURL("image/jpeg", 0.72).split(",")[1];
+        state.coverBase64 = b64;
+        const codeKey = ($("codeInput").value.trim().toUpperCase() || state.eventCode || "DEFAULT");
+        try { localStorage.setItem(`sr_cover_${codeKey}`, b64); } catch (_) {}
+        renderCoverPreview();
+        URL.revokeObjectURL(img.src);
+      };
+      img.src = URL.createObjectURL(file);
+      e.target.value = "";
+    };
+
     $("joinBtn").onclick = () => {
-      const code = $("codeInput").value.trim().toUpperCase();
+      const code = $("codeInput").value.trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
       const nick = $("nickInput").value.trim();
       if (!nick) { showToast(I18N[lang].enterNick); return; }
       state.eventCode = code || state.eventCode || "SNAP27";
@@ -1063,6 +1331,7 @@
       enterCameraExperience();
     };
 
+    $("hubSwitchEventBtn").onclick = () => leaveToJoinScreen();
     $("centerHubBtn").onclick = () => setHubOpen(!state.hubOpen);
     $("flashToggleBtn").onclick = () => { state.flash = !state.flash; applyTranslations(); };
     $("dateToggleBtn").onclick = () => {
@@ -1129,10 +1398,12 @@
     $("downloadSelectedBtn").onclick = () => downloadSelectedPhotos();
     $("refreshBtn").onclick = () => { setHubOpen(false); loadGallery(); };
     $("lbCloseBtn").onclick = () => $("lightbox").classList.remove("open");
-    $("lbLikeBtn").onclick = () => {
+    $("lbLikeBtn").onclick = async () => {
       if (state.activeLightboxPhoto) {
-        toggleLike(state.activeLightboxPhoto, null);
+        await toggleLike(state.activeLightboxPhoto, null);
+        $("lbLikeBtn").classList.toggle("liked", state.likedIds.has(state.activeLightboxPhoto.id));
         $("lbLikeBtn").textContent = `♥ ${state.activeLightboxPhoto.likeCount || 0}`;
+        renderGalleryGrid();
       }
     };
 
@@ -1147,8 +1418,41 @@
       $("vfDateStamp").textContent = formatFilmDate();
       renderPresets();
       applyTranslations();
+
+      // Load local photos from IndexedDB (migrating any legacy localStorage queue items)
+      state.localPhotos = await idbGetAllPhotos();
+      try {
+        const legacyRaw = localStorage.getItem("sr_queue");
+        if (legacyRaw) {
+          const legacyItems = JSON.parse(legacyRaw);
+          if (Array.isArray(legacyItems)) {
+            for (const q of legacyItems) {
+              const rec = {
+                ...q,
+                id: q.id || `legacy_${q.createdAtMs}_${Math.random().toString(36).slice(2, 6)}`,
+                likeCount: q.likeCount || 0,
+                localOnly: true,
+                synced: false
+              };
+              state.localPhotos.push(rec);
+              await idbPutPhoto(rec);
+            }
+          }
+          localStorage.removeItem("sr_queue");
+        }
+      } catch (_) {}
+
       await fetchEventInfo();
       $("codeInput").value = state.eventCode;
+      if (!state.coverBase64) {
+        const savedCover = localStorage.getItem(`sr_cover_${state.eventCode || "DEFAULT"}`);
+        if (savedCover) {
+          state.coverBase64 = savedCover;
+        }
+      }
+      renderCoverPreview();
+      updateQueueBadge();
+
       const savedNick = state.eventCode ? localStorage.getItem(`sr_nick_${state.eventCode}`) : "";
       if (savedNick) {
         $("nickInput").value = savedNick;

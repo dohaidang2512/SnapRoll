@@ -1,0 +1,24 @@
+# Exclude Android/Gradle/Firebase tooling files from Vercel deployments
+app/
+gradle/
+.gradle/
+build/
+.build-outputs/
+.kotlin/
+.aistudio/
+gradlew
+gradlew.bat
+build.gradle.kts
+settings.gradle.kts
+gradle.properties
+debug.keystore
+debug.keystore.base64
+my-upload-key.jks
+firestore.rules
+firestore.test.js
+firebase.json
+firebase-blueprint.json
+metadata.json
+.env
+.env.example
+*-debug.log
