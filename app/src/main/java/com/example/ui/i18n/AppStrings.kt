@@ -163,7 +163,27 @@ data class AppStrings(
     val flipLensAction: String,
     val soundOnLabel: String,
     val soundOffLabel: String,
-    val viewCoverAction: String
+    val viewCoverAction: String,
+    // Gemini Darkroom Studio
+    val geminiTagLabel: String,
+    val geminiStudioTitle: String,
+    val geminiRecapTab: String,
+    val geminiCoachTab: String,
+    val geminiRecapSubtitle: (Int) -> String,
+    val geminiGenerateRecapCta: String,
+    val geminiDevelopingStory: String,
+    val geminiRecapEmptyHint: String,
+    val geminiCoachIntro: String,
+    val geminiCoachQuickPrompts: List<String>,
+    val geminiCoachPlaceholder: String,
+    val geminiThinking: String,
+    val geminiSendAction: String,
+    val geminiClearChat: String,
+    val geminiCopyAction: String,
+    val geminiCopyCaption: String,
+    val geminiCopiedToast: String,
+    val geminiAnalyzingPhoto: String,
+    val geminiCaptionButton: String
 )
 
 val EnglishStrings = AppStrings(
@@ -307,7 +327,31 @@ val EnglishStrings = AppStrings(
     flipLensAction = "Flip",
     soundOnLabel = "Sound On",
     soundOffLabel = "Muted",
-    viewCoverAction = "Cover"
+    viewCoverAction = "Cover",
+    geminiTagLabel = "Gemini AI",
+    geminiStudioTitle = "Gemini Darkroom",
+    geminiRecapTab = "Event Recap",
+    geminiCoachTab = "Shot Coach",
+    geminiRecapSubtitle = { count -> "Weave a disposable-film story & shareable quotes from $count event frames." },
+    geminiGenerateRecapCta = "Generate Film Recap",
+    geminiDevelopingStory = "Developing story…",
+    geminiRecapEmptyHint = "Tap above to let Gemini craft a nostalgic 35mm recap from your event photos and guest roll.",
+    geminiCoachIntro = "Ask Gemini for creative disposable-camera pose ideas, flash tips, or party captions.",
+    geminiCoachQuickPrompts = listOf(
+        "5 candid group shot ideas",
+        "Low-light flash portrait tips",
+        "Best film stock for night party",
+        "Short fun caption for tonight"
+    ),
+    geminiCoachPlaceholder = "Ask for pose ideas, lighting tips…",
+    geminiThinking = "Gemini is thinking…",
+    geminiSendAction = "Send",
+    geminiClearChat = "Clear",
+    geminiCopyAction = "Copy",
+    geminiCopyCaption = "Copy Caption",
+    geminiCopiedToast = "Copied to clipboard",
+    geminiAnalyzingPhoto = "Gemini is reading this frame…",
+    geminiCaptionButton = "AI Caption"
 )
 
 val VietnameseStrings = AppStrings(
@@ -451,7 +495,31 @@ val VietnameseStrings = AppStrings(
     flipLensAction = "Đổi cam",
     soundOnLabel = "Bật tiếng",
     soundOffLabel = "Tắt tiếng",
-    viewCoverAction = "Ảnh bìa"
+    viewCoverAction = "Ảnh bìa",
+    geminiTagLabel = "Gemini AI",
+    geminiStudioTitle = "Phòng Tối Gemini",
+    geminiRecapTab = "Tóm Tắt Tiệc",
+    geminiCoachTab = "Gợi Ý Chụp",
+    geminiRecapSubtitle = { count -> "Dệt câu chuyện phim 35mm và caption chia sẻ từ $count bức ảnh sự kiện." },
+    geminiGenerateRecapCta = "Tạo Câu Chuyện Sự Kiện",
+    geminiDevelopingStory = "Đang tráng câu chuyện…",
+    geminiRecapEmptyHint = "Nhấn nút trên để Gemini viết nhật ký kỷ niệm 35mm từ các khung hình và khách mời của sự kiện.",
+    geminiCoachIntro = "Hỏi Gemini gợi ý tạo dáng chụp máy phim, mẹo đánh flash buổi tối hoặc viết caption.",
+    geminiCoachQuickPrompts = listOf(
+        "5 ý tưởng chụp nhóm tự nhiên",
+        "Mẹo đánh flash chân dung ban đêm",
+        "Chọn màu phim cho tiệc tối",
+        "Viết caption ngắn chất cho tối nay"
+    ),
+    geminiCoachPlaceholder = "Hỏi ý tưởng chụp, ánh sáng…",
+    geminiThinking = "Gemini đang trả lời…",
+    geminiSendAction = "Gửi",
+    geminiClearChat = "Xoá",
+    geminiCopyAction = "Sao chép",
+    geminiCopyCaption = "Chép Caption",
+    geminiCopiedToast = "Đã sao chép vào bộ nhớ tạm",
+    geminiAnalyzingPhoto = "Gemini đang phân tích khung hình…",
+    geminiCaptionButton = "AI Caption"
 )
 
 fun stringsFor(language: AppLanguage): AppStrings = when (language) {

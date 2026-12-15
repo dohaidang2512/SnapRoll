@@ -1,7 +1,9 @@
 package com.example
 
+import android.graphics.BitmapFactory
 import android.graphics.Color as AndroidColor
 import android.os.Bundle
+import android.util.Base64
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
@@ -20,6 +22,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -35,17 +38,21 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.ai.GeminiDarkroomViewModel
+import com.example.ai.configureAppCheck
 import com.example.auth.findActivity
 import com.example.auth.signOutUser
 import com.example.data.local.SnapRollLocalDatabase
 import com.example.data.remote.SnapRollRepository
 import com.example.ui.i18n.AppLanguage
 import com.example.ui.i18n.LanguagePrefs
+import com.example.ui.i18n.LocalAppStrings
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.CameraViewfinderScreen
 import com.example.ui.screens.EventHubScreen
 import com.example.ui.screens.EventPassQrDialog
 import com.example.ui.screens.FullscreenLightboxOverlay
+import com.example.ui.screens.GeminiStudioBottomSheet
 import com.example.ui.screens.HostConsoleBottomSheet
 import com.example.ui.screens.SharedGalleryScreen
 import com.example.ui.screens.ThemeAndLanguageSheet
@@ -64,6 +71,10 @@ import com.google.firebase.firestore.FirebaseFirestore
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        // STEP 1: Configure Firebase App Check with launch intent BEFORE setContent, ViewModels, or Firebase calls
+        configureAppCheck(this, intent)
+
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT)
@@ -183,6 +194,14 @@ private fun SnapRollAuthenticatedApp(
         }
     )
 
+    val geminiViewModel: GeminiDarkroomViewModel = viewModel(
+        key = "gemini_$currentUserId",
+        factory = viewModelFactory {
+            initializer { GeminiDarkroomViewModel() }
+        }
+    )
+    val currentLanguage = LocalAppStrings.current.language
+
     // Keep Guest Web App accent synchronized with the host's editable background theme
     LaunchedEffect(backgroundTheme) {
         val accentHex = String.format("#%06X", 0xFFFFFF and backgroundTheme.resolvedAccent().toArgb())
@@ -213,8 +232,19 @@ private fun SnapRollAuthenticatedApp(
     val selectedPhotoIds by viewModel.selectedPhotoIds.collectAsStateWithLifecycle()
     val downloadProgress by viewModel.downloadProgress.collectAsStateWithLifecycle()
 
+    val photoAiState by geminiViewModel.photoAiState.collectAsStateWithLifecycle()
+    val eventStoryState by geminiViewModel.eventStoryState.collectAsStateWithLifecycle()
+    val coachMessages by geminiViewModel.coachMessages.collectAsStateWithLifecycle()
+    val coachUiState by geminiViewModel.coachUiState.collectAsStateWithLifecycle()
+
     var showQrPassDialog by remember { mutableStateOf(false) }
+    var showGeminiStudio by remember { mutableStateOf(false) }
+    var geminiInitialTab by remember { mutableIntStateOf(0) }
     val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(lightboxState.item?.photoId) {
+        geminiViewModel.resetPhotoInsightFor(lightboxState.item?.photoId)
+    }
 
     LaunchedEffect(snackbarMessage) {
         val msg = snackbarMessage ?: return@LaunchedEffect
@@ -226,6 +256,7 @@ private fun SnapRollAuthenticatedApp(
     BackHandler(enabled = activeEventCode != null) {
         when {
             showEventCoverIntro -> viewModel.dismissEventCoverIntro()
+            showGeminiStudio -> showGeminiStudio = false
             lightboxState.item != null -> viewModel.closeLightbox()
             hostConsoleState.isOpen -> viewModel.closeHostConsole()
             showQrPassDialog -> showQrPassDialog = false
@@ -289,6 +320,10 @@ private fun SnapRollAuthenticatedApp(
                             showQrPassDialog = true
                         },
                         onOpenAppearance = onOpenAppearance,
+                        onOpenGeminiStudio = {
+                            geminiInitialTab = 1
+                            showGeminiStudio = true
+                        },
                         onSelectTab = viewModel::selectTab,
                         onExitEvent = viewModel::exitEvent
                     )
@@ -325,6 +360,10 @@ private fun SnapRollAuthenticatedApp(
                         },
                         onOpenHostConsole = viewModel::openHostConsole,
                         onOpenAppearance = onOpenAppearance,
+                        onOpenGeminiStudio = {
+                            geminiInitialTab = 0
+                            showGeminiStudio = true
+                        },
                         onSelectTab = viewModel::selectTab,
                         onExitEvent = viewModel::exitEvent
                     )
@@ -332,12 +371,82 @@ private fun SnapRollAuthenticatedApp(
             }
 
             if (lightboxState.item != null) {
+                val activeItem = lightboxState.item!!
                 FullscreenLightboxOverlay(
                     state = lightboxState,
-                    isLiked = effectiveLikedIds.contains(lightboxState.item!!.photoId),
+                    isLiked = effectiveLikedIds.contains(activeItem.photoId),
+                    photoAiState = photoAiState,
+                    onAnalyzePhoto = { bitmap ->
+                        geminiViewModel.analyzePhoto(
+                            photoId = activeItem.photoId,
+                            bitmap = bitmap,
+                            eventTitle = activeEvent?.title ?: "SnapRoll Event",
+                            guestName = activeItem.guestName,
+                            presetName = activeItem.preset.displayName,
+                            language = currentLanguage
+                        )
+                    },
+                    onDismissAiInsight = { geminiViewModel.resetPhotoInsightFor(null) },
+                    onCopiedAiCaption = { msg -> viewModel.showMessage(msg) },
                     onDismiss = viewModel::closeLightbox,
                     onToggleLike = viewModel::toggleLikePhoto,
                     onSaveToGallery = viewModel::saveCurrentLightboxPhotoToGallery
+                )
+            }
+
+            if (showGeminiStudio && activeEvent != null) {
+                val currentEvent = activeEvent!!
+                GeminiStudioBottomSheet(
+                    eventTitle = currentEvent.title,
+                    photoCount = displayGalleryItems.size,
+                    storyState = eventStoryState,
+                    coachMessages = coachMessages,
+                    coachUiState = coachUiState,
+                    initialTab = geminiInitialTab,
+                    onGenerateRecap = {
+                        val samples = displayGalleryItems.take(4).mapNotNull { photo ->
+                            try {
+                                when {
+                                    !photo.localThumbPath.isNullOrBlank() -> BitmapFactory.decodeFile(photo.localThumbPath)
+                                    photo.thumbBase64.isNotBlank() -> {
+                                        val bytes = Base64.decode(photo.thumbBase64, Base64.DEFAULT)
+                                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                                    }
+                                    else -> null
+                                }
+                            } catch (_: Exception) {
+                                null
+                            }
+                        }
+                        val presetsSummary = displayGalleryItems
+                            .groupingBy { it.preset.displayName }
+                            .eachCount()
+                            .entries
+                            .joinToString(", ") { "${it.key} (${it.value})" }
+                            .ifBlank { cameraControls.preset.displayName }
+
+                        geminiViewModel.generateEventRecap(
+                            eventTitle = currentEvent.title,
+                            eventCode = currentEvent.eventCode,
+                            totalPhotos = displayGalleryItems.size,
+                            guestNames = displayGalleryItems.map { it.guestName },
+                            presetsSummary = presetsSummary,
+                            sampleBitmaps = samples,
+                            language = currentLanguage
+                        )
+                    },
+                    onSendCoachPrompt = { prompt ->
+                        geminiViewModel.sendShotCoachMessage(
+                            userPrompt = prompt,
+                            eventTitle = currentEvent.title,
+                            currentPresetName = cameraControls.preset.displayName,
+                            shotsRemaining = (maxShots - effectiveShotsTaken).coerceAtLeast(0),
+                            language = currentLanguage
+                        )
+                    },
+                    onClearCoachChat = geminiViewModel::clearCoachChat,
+                    onCopiedMessage = { msg -> viewModel.showMessage(msg) },
+                    onDismiss = { showGeminiStudio = false }
                 )
             }
 

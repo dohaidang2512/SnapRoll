@@ -42,6 +42,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CalendarToday
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Cameraswitch
@@ -138,6 +139,7 @@ fun CameraViewfinderScreen(
     onRetryQueue: () -> Unit,
     onOpenQrPass: () -> Unit,
     onOpenAppearance: () -> Unit,
+    onOpenGeminiStudio: () -> Unit,
     onSelectTab: (ActiveTab) -> Unit,
     onExitEvent: () -> Unit
 ) {
@@ -695,6 +697,35 @@ fun CameraViewfinderScreen(
                                     modifier = Modifier.size(15.dp)
                                 )
                                 Text(text = label, style = MaterialTheme.typography.labelSmall, color = PureFrost)
+                            }
+                        }
+
+                        // Gemini AI Shot Coach Tag
+                        LiquidGlassPill(
+                            onClick = {
+                                showCenterTools = false
+                                onOpenGeminiStudio()
+                            },
+                            selected = true,
+                            modifier = Modifier.testTag("camera_gemini_pill"),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.AutoAwesome,
+                                    contentDescription = strings.geminiTagLabel,
+                                    tint = accentGlow,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Text(
+                                    text = strings.geminiTagLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = PureFrost,
+                                    fontWeight = FontWeight.Bold
+                                )
                             }
                         }
 

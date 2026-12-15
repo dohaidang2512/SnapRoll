@@ -6,9 +6,11 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
+import android.util.Base64
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -43,6 +45,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.Archive
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
@@ -117,6 +120,7 @@ import com.example.ui.theme.PureFrost
 import com.example.ui.theme.QuartzAmber
 import com.example.ui.theme.SilverMist
 import com.example.ui.theme.SmokedCarbon
+import com.example.ai.PhotoAiUiState
 import com.example.viewmodel.HostConsoleState
 import com.example.viewmodel.LightboxState
 
@@ -124,6 +128,10 @@ import com.example.viewmodel.LightboxState
 fun FullscreenLightboxOverlay(
     state: LightboxState,
     isLiked: Boolean,
+    photoAiState: PhotoAiUiState,
+    onAnalyzePhoto: (Bitmap) -> Unit,
+    onDismissAiInsight: () -> Unit,
+    onCopiedAiCaption: (String) -> Unit,
     onDismiss: () -> Unit,
     onToggleLike: (GalleryPhotoItem) -> Unit,
     onSaveToGallery: () -> Unit
@@ -144,6 +152,22 @@ fun FullscreenLightboxOverlay(
         state.fullImageBytes?.let { bytes ->
             try {
                 BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            } catch (_: Exception) {
+                null
+            }
+        }
+    }
+    val analysisBitmap = remember(fullBitmap, item.thumbBase64, item.localThumbPath) {
+        fullBitmap ?: run {
+            try {
+                when {
+                    !item.localThumbPath.isNullOrBlank() -> BitmapFactory.decodeFile(item.localThumbPath)
+                    item.thumbBase64.isNotBlank() -> {
+                        val bytes = Base64.decode(item.thumbBase64, Base64.DEFAULT)
+                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                    }
+                    else -> null
+                }
             } catch (_: Exception) {
                 null
             }
@@ -264,103 +288,153 @@ fun FullscreenLightboxOverlay(
                 }
             }
 
-            // Bottom Liquid Glass Metadata & Actions Bar
-            LiquidGlassSurface(
+            // Bottom Gemini AI Insight Card + Liquid Glass Metadata & Actions Bar
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .widthIn(max = 560.dp)
                     .align(Alignment.BottomCenter)
                     .navigationBarsPadding()
                     .padding(16.dp),
-                shape = RoundedCornerShape(24.dp),
-                deepTint = true,
-                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 14.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = item.guestName,
-                            style = MaterialTheme.typography.titleMedium,
-                            color = PureFrost
-                        )
-                        Text(
-                            text = buildString {
-                                append(item.preset.displayName)
-                                if (item.dateStampText.isNotBlank()) {
-                                    append(" · ")
-                                    append(item.dateStampText)
-                                }
-                            },
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = SilverMist
-                        )
-                    }
+                PhotoAiInsightCard(
+                    state = photoAiState,
+                    onRetry = {
+                        analysisBitmap?.let { onAnalyzePhoto(it) }
+                    },
+                    onDismiss = onDismissAiInsight,
+                    onCopied = onCopiedAiCaption
+                )
 
+                LiquidGlassSurface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(24.dp),
+                    deepTint = true,
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp)
+                ) {
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        LiquidGlassPill(
-                            onClick = { onToggleLike(item) },
-                            selected = isLiked,
-                            modifier = Modifier.testTag("lightbox_like_button"),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
-                            ) {
-                                Icon(
-                                    imageVector = if (isLiked) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
-                                    contentDescription = stringResource(R.string.cd_like_photo),
-                                    tint = if (isLiked) accentGlow else PureFrost,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Text(
-                                    text = item.likeCount.toString(),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = PureFrost
-                                )
-                            }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = item.guestName,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = PureFrost,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = buildString {
+                                    append(item.preset.displayName)
+                                    if (item.dateStampText.isNotBlank()) {
+                                        append(" · ")
+                                        append(item.dateStampText)
+                                    }
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = SilverMist,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
 
-                        LiquidGlassPill(
-                            onClick = {
-                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                                    ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-                                ) {
-                                    notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                                } else {
-                                    onSaveToGallery()
-                                }
-                            },
-                            enabled = state.fullImageBytes != null && !state.isSavingToGallery,
-                            modifier = Modifier.testTag("lightbox_save_button"),
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            LiquidGlassPill(
+                                onClick = {
+                                    analysisBitmap?.let { onAnalyzePhoto(it) }
+                                },
+                                enabled = analysisBitmap != null && photoAiState !is PhotoAiUiState.Loading,
+                                selected = photoAiState is PhotoAiUiState.Success,
+                                modifier = Modifier.testTag("lightbox_ai_button"),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
                             ) {
-                                if (state.isSavingToGallery) {
-                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), color = PureFrost, strokeWidth = 2.dp)
-                                } else {
-                                    Icon(
-                                        imageVector = Icons.Filled.Download,
-                                        contentDescription = stringResource(R.string.save_to_gallery),
-                                        tint = PureFrost,
-                                        modifier = Modifier.size(18.dp)
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    if (photoAiState is PhotoAiUiState.Loading) {
+                                        CircularProgressIndicator(modifier = Modifier.size(16.dp), color = accentGlow, strokeWidth = 2.dp)
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Filled.AutoAwesome,
+                                            contentDescription = strings.geminiCaptionButton,
+                                            tint = accentGlow,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                    Text(
+                                        text = "AI",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = PureFrost,
+                                        fontWeight = FontWeight.Bold
                                     )
                                 }
-                                Text(
-                                    text = strings.saveButton,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = PureFrost
-                                )
+                            }
+
+                            LiquidGlassPill(
+                                onClick = { onToggleLike(item) },
+                                selected = isLiked,
+                                modifier = Modifier.testTag("lightbox_like_button"),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (isLiked) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                                        contentDescription = stringResource(R.string.cd_like_photo),
+                                        tint = if (isLiked) accentGlow else PureFrost,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = item.likeCount.toString(),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = PureFrost
+                                    )
+                                }
+                            }
+
+                            LiquidGlassPill(
+                                onClick = {
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                                    ) {
+                                        notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                    } else {
+                                        onSaveToGallery()
+                                    }
+                                },
+                                enabled = state.fullImageBytes != null && !state.isSavingToGallery,
+                                modifier = Modifier.testTag("lightbox_save_button"),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    if (state.isSavingToGallery) {
+                                        CircularProgressIndicator(modifier = Modifier.size(16.dp), color = PureFrost, strokeWidth = 2.dp)
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Filled.Download,
+                                            contentDescription = stringResource(R.string.save_to_gallery),
+                                            tint = PureFrost,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                    Text(
+                                        text = strings.saveButton,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = PureFrost
+                                    )
+                                }
                             }
                         }
                     }
