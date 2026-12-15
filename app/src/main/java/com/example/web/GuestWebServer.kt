@@ -1,0 +1,415 @@
+package com.example.web
+
+import android.content.Context
+import android.util.Log
+import com.example.data.model.EventDoc
+import com.example.data.remote.SnapRollRepository
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
+import java.io.OutputStream
+import java.net.Inet4Address
+import java.net.NetworkInterface
+import java.net.ServerSocket
+import java.net.Socket
+import java.net.URLDecoder
+
+/**
+ * Lightweight embedded Venue Wi-Fi HTTP server so guests who scan the Event QR code
+ * immediately open the SnapRoll Disposable Camera website in their mobile browser
+ * with zero app download required, bridging uploads & gallery reads to Firestore.
+ */
+class GuestWebServer(
+    private val appContext: Context,
+    private val repository: SnapRollRepository,
+    private val activeEventProvider: () -> EventDoc?,
+    private val accentHexProvider: () -> String,
+    private val onWebPhotoUploaded: () -> Unit
+) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var serverSocket: ServerSocket? = null
+    private var acceptJob: Job? = null
+
+    private val _baseUrl = MutableStateFlow<String?>(null)
+    val baseUrl: StateFlow<String?> = _baseUrl.asStateFlow()
+
+    private val cachedHtmlBytes: ByteArray by lazy {
+        runCatching {
+            appContext.assets.open("guest_web.html").use { it.readBytes() }
+        }.getOrElse {
+            "<html><body><h2>SnapRoll Web</h2></body></html>".toByteArray(Charsets.UTF_8)
+        }
+    }
+
+    fun start(preferredPort: Int = 8765) {
+        if (acceptJob?.isActive == true && serverSocket?.isClosed == false) {
+            refreshAdvertisedUrl()
+            return
+        }
+        acceptJob = scope.launch {
+            val socket = openAvailableSocket(preferredPort) ?: run {
+                Log.w(TAG, "Unable to bind embedded GuestWebServer port")
+                return@launch
+            }
+            serverSocket = socket
+            val port = socket.localPort
+            val hostIp = resolveLanIpv4Address() ?: "127.0.0.1"
+            _baseUrl.value = "http://$hostIp:$port"
+            Log.i(TAG, "GuestWebServer listening on http://$hostIp:$port")
+
+            while (isActive && !socket.isClosed) {
+                val client = try {
+                    socket.accept()
+                } catch (_: Exception) {
+                    break
+                }
+                launch {
+                    handleClient(client)
+                }
+            }
+        }
+    }
+
+    fun refreshAdvertisedUrl() {
+        val port = serverSocket?.localPort ?: return
+        val hostIp = resolveLanIpv4Address() ?: "127.0.0.1"
+        _baseUrl.value = "http://$hostIp:$port"
+    }
+
+    fun stop() {
+        acceptJob?.cancel()
+        acceptJob = null
+        runCatching { serverSocket?.close() }
+        serverSocket = null
+        _baseUrl.value = null
+    }
+
+    private fun openAvailableSocket(startPort: Int): ServerSocket? {
+        for (port in startPort..(startPort + 10)) {
+            try {
+                return ServerSocket(port).apply {
+                    reuseAddress = true
+                }
+            } catch (_: Exception) {
+                // try next port
+            }
+        }
+        return null
+    }
+
+    private suspend fun handleClient(socket: Socket) {
+        socket.use { client ->
+            client.soTimeout = 15_000
+            val input = BufferedInputStream(client.getInputStream())
+            val output = client.getOutputStream()
+
+            val requestLine = readAsciiLine(input) ?: return
+            val parts = requestLine.split(" ")
+            if (parts.size < 2) return
+            val method = parts[0].uppercase()
+            val rawTarget = parts[1]
+
+            var contentLength = 0
+            while (true) {
+                val line = readAsciiLine(input) ?: break
+                if (line.isEmpty()) break
+                val colon = line.indexOf(':')
+                if (colon > 0) {
+                    val key = line.substring(0, colon).trim().lowercase()
+                    val value = line.substring(colon + 1).trim()
+                    if (key == "content-length") {
+                        contentLength = value.toIntOrNull()?.coerceIn(0, MAX_BODY_BYTES) ?: 0
+                    }
+                }
+            }
+
+            val bodyBytes = if (contentLength > 0) {
+                readExactBytes(input, contentLength)
+            } else ByteArray(0)
+
+            val qIdx = rawTarget.indexOf('?')
+            val path = if (qIdx >= 0) rawTarget.substring(0, qIdx) else rawTarget
+            val query = if (qIdx >= 0) parseQuery(rawTarget.substring(qIdx + 1)) else emptyMap()
+
+            if (method == "OPTIONS") {
+                writeResponse(output, 204, "No Content", "text/plain", ByteArray(0))
+                return
+            }
+
+            try {
+                when {
+                    method == "GET" && (path == "/" || path == "/index.html") -> {
+                        writeResponse(output, 200, "OK", "text/html; charset=utf-8", cachedHtmlBytes)
+                    }
+
+                    method == "GET" && path == "/api/event" -> {
+                        val event = activeEventProvider()
+                        if (event == null) {
+                            writeJson(output, 404, JSONObject().put("error", "No active event"))
+                        } else {
+                            val json = JSONObject()
+                                .put("eventCode", event.eventCode)
+                                .put("title", event.title)
+                                .put("maxShotsPerGuest", event.maxShotsPerGuest)
+                                .put("revealMode", event.revealMode)
+                                .put("revealAtEpochMs", event.revealAtEpochMs)
+                                .put("totalPhotosCount", event.totalPhotosCount)
+                                .put("coverBase64", event.coverBase64)
+                                .put("accentColor", accentHexProvider())
+                            writeJson(output, 200, json)
+                        }
+                    }
+
+                    method == "GET" && path == "/api/gallery" -> {
+                        val event = activeEventProvider()
+                        if (event == null) {
+                            writeJson(output, 404, JSONObject().put("error", "No active event"))
+                        } else if (event.isCurrentlyDeveloping()) {
+                            writeJson(
+                                output,
+                                200,
+                                JSONObject()
+                                    .put("developing", true)
+                                    .put("revealAtEpochMs", event.revealAtEpochMs)
+                                    .put("photos", JSONArray())
+                            )
+                        } else {
+                            val filter = query["filter"] ?: "all"
+                            val guestName = query["guestName"].orEmpty().trim()
+                            val res = repository.fetchGalleryPage(
+                                eventCode = event.eventCode,
+                                onlyMyRoll = false,
+                                hostModerationAll = false,
+                                pageSize = 40L,
+                                cursor = null
+                            )
+                            val arr = JSONArray()
+                            res.getOrNull()?.photos.orEmpty()
+                                .filter { doc ->
+                                    filter != "mine" || guestName.isBlank() || doc.guestName.equals(guestName, ignoreCase = true)
+                                }
+                                .forEach { doc ->
+                                    arr.put(
+                                        JSONObject()
+                                            .put("id", doc.id)
+                                            .put("guestName", doc.guestName)
+                                            .put("preset", doc.preset)
+                                            .put("dateStampText", doc.dateStampText)
+                                            .put("shotNumber", doc.shotNumber)
+                                            .put("aspectRatio", doc.aspectRatio)
+                                            .put("thumbBase64", doc.thumbBase64)
+                                            .put("likeCount", doc.likeCount)
+                                            .put("createdAtMs", doc.createdAt?.toDate()?.time ?: 0L)
+                                    )
+                                }
+                            writeJson(output, 200, JSONObject().put("photos", arr))
+                        }
+                    }
+
+                    method == "GET" && path == "/api/photo" -> {
+                        val event = activeEventProvider()
+                        val photoId = query["id"].orEmpty()
+                        if (event == null || photoId.isBlank()) {
+                            writeJson(output, 400, JSONObject().put("error", "Missing event or photo id"))
+                        } else {
+                            val res = repository.fetchFullResBase64(event.eventCode, photoId)
+                            res.fold(
+                                onSuccess = { b64 ->
+                                    writeJson(output, 200, JSONObject().put("fullBase64", b64))
+                                },
+                                onFailure = { err ->
+                                    writeJson(output, 404, JSONObject().put("error", err.message ?: "Not found"))
+                                }
+                            )
+                        }
+                    }
+
+                    method == "POST" && path == "/api/upload" -> {
+                        val event = activeEventProvider()
+                        if (event == null) {
+                            writeJson(output, 404, JSONObject().put("error", "No active event"))
+                        } else {
+                            val json = JSONObject(String(bodyBytes, Charsets.UTF_8))
+                            val photoId = SnapRollRepository.generateSortablePhotoId()
+                            val rawPreset = json.optString("preset", "RUBY_NOIR")
+                            val safePreset = if (rawPreset in VALID_PRESETS) rawPreset else "RUBY_NOIR"
+                            val res = repository.uploadProcessedShot(
+                                photoId = photoId,
+                                eventCode = event.eventCode,
+                                hostUid = event.hostUid,
+                                guestName = json.optString("guestName", "Web Guest").take(30),
+                                preset = safePreset,
+                                dateStampText = json.optString("dateStampText", "").take(16),
+                                shotNumber = json.optInt("shotNumber", 1).coerceIn(1, 100),
+                                aspectRatio = json.optDouble("aspectRatio", 0.75).coerceIn(0.4, 2.5),
+                                thumbBase64 = json.optString("thumbBase64", ""),
+                                fullBase64 = json.optString("fullBase64", ""),
+                                width = json.optInt("width", 960).coerceIn(64, 4096),
+                                height = json.optInt("height", 1280).coerceIn(64, 4096),
+                                skipGuestShotIncrement = true
+                            )
+                            res.fold(
+                                onSuccess = {
+                                    onWebPhotoUploaded()
+                                    writeJson(output, 200, JSONObject().put("ok", true).put("photoId", photoId))
+                                },
+                                onFailure = { err ->
+                                    writeJson(output, 500, JSONObject().put("error", err.message ?: "Upload failed"))
+                                }
+                            )
+                        }
+                    }
+
+                    method == "POST" && path == "/api/like" -> {
+                        val event = activeEventProvider()
+                        if (event == null) {
+                            writeJson(output, 404, JSONObject().put("error", "No active event"))
+                        } else {
+                            val json = JSONObject(String(bodyBytes, Charsets.UTF_8))
+                            val photoId = json.optString("photoId", "")
+                            val shouldLike = json.optBoolean("shouldLike", true)
+                            if (photoId.isBlank()) {
+                                writeJson(output, 400, JSONObject().put("error", "Missing photoId"))
+                            } else {
+                                val res = repository.toggleLike(event.eventCode, photoId, shouldLike)
+                                writeJson(output, if (res.isSuccess) 200 else 500, JSONObject().put("ok", res.isSuccess))
+                            }
+                        }
+                    }
+
+                    else -> {
+                        writeJson(output, 404, JSONObject().put("error", "Not found"))
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Request error on $path", e)
+                writeJson(output, 500, JSONObject().put("error", e.message ?: "Server error"))
+            }
+        }
+    }
+
+    private fun writeJson(output: OutputStream, status: Int, json: JSONObject) {
+        val statusText = when (status) {
+            200 -> "OK"
+            400 -> "Bad Request"
+            404 -> "Not Found"
+            else -> "Internal Server Error"
+        }
+        writeResponse(
+            output,
+            status,
+            statusText,
+            "application/json; charset=utf-8",
+            json.toString().toByteArray(Charsets.UTF_8)
+        )
+    }
+
+    private fun writeResponse(
+        output: OutputStream,
+        status: Int,
+        statusText: String,
+        contentType: String,
+        body: ByteArray
+    ) {
+        val headers = buildString {
+            append("HTTP/1.1 ").append(status).append(' ').append(statusText).append("\r\n")
+            append("Content-Type: ").append(contentType).append("\r\n")
+            append("Content-Length: ").append(body.size).append("\r\n")
+            append("Access-Control-Allow-Origin: *\r\n")
+            append("Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n")
+            append("Access-Control-Allow-Headers: Content-Type\r\n")
+            append("Cache-Control: no-store\r\n")
+            append("Connection: close\r\n\r\n")
+        }
+        output.write(headers.toByteArray(Charsets.US_ASCII))
+        if (body.isNotEmpty()) {
+            output.write(body)
+        }
+        output.flush()
+    }
+
+    private fun readAsciiLine(input: BufferedInputStream): String? {
+        val buf = ByteArrayOutputStream()
+        var prev = -1
+        while (true) {
+            val b = input.read()
+            if (b == -1) {
+                return if (buf.size() == 0) null else buf.toString("UTF-8")
+            }
+            if (b == '\n'.code) {
+                val bytes = buf.toByteArray()
+                val len = if (prev == '\r'.code && bytes.isNotEmpty()) bytes.size - 1 else bytes.size
+                return String(bytes, 0, len, Charsets.UTF_8)
+            }
+            buf.write(b)
+            prev = b
+        }
+    }
+
+    private fun readExactBytes(input: BufferedInputStream, length: Int): ByteArray {
+        val result = ByteArray(length)
+        var offset = 0
+        while (offset < length) {
+            val read = input.read(result, offset, length - offset)
+            if (read <= 0) break
+            offset += read
+        }
+        return if (offset == length) result else result.copyOf(offset)
+    }
+
+    private fun parseQuery(raw: String): Map<String, String> {
+        if (raw.isBlank()) return emptyMap()
+        val map = mutableMapOf<String, String>()
+        raw.split('&').forEach { pair ->
+            val idx = pair.indexOf('=')
+            if (idx > 0) {
+                val k = URLDecoder.decode(pair.substring(0, idx), "UTF-8")
+                val v = URLDecoder.decode(pair.substring(idx + 1), "UTF-8")
+                map[k] = v
+            }
+        }
+        return map
+    }
+
+    companion object {
+        private const val TAG = "GuestWebServer"
+        private const val MAX_BODY_BYTES = 2 * 1024 * 1024
+        private val VALID_PRESETS = setOf("NO_FILTER", "WARM_GOLD", "CRISP_FUJI", "BW_RETRO", "RUBY_NOIR")
+
+        fun resolveLanIpv4Address(): String? {
+            return try {
+                val interfaces = NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
+                val preferred = interfaces
+                    .filter { it.isUp && !it.isLoopback }
+                    .sortedByDescending { it.name.startsWith("wlan") || it.name.startsWith("ap") }
+                for (iface in preferred) {
+                    for (addr in iface.inetAddresses.toList()) {
+                        if (addr is Inet4Address && !addr.isLoopbackAddress && addr.isSiteLocalAddress) {
+                            return addr.hostAddress
+                        }
+                    }
+                }
+                for (iface in preferred) {
+                    for (addr in iface.inetAddresses.toList()) {
+                        if (addr is Inet4Address && !addr.isLoopbackAddress) {
+                            return addr.hostAddress
+                        }
+                    }
+                }
+                null
+            } catch (_: Exception) {
+                null
+            }
+        }
+    }
+}

@@ -1,0 +1,481 @@
+const {
+  initializeTestEnvironment,
+  assertFails,
+  assertSucceeds,
+} = require("@firebase/rules-unit-testing");
+const { test, before, after, beforeEach } = require("node:test");
+const fs = require("node:fs");
+
+let testEnv;
+const PROJECT_ID = process.env.GCP_PROJECT || "demo-no-project";
+const HOST_UID = "host_alice_123";
+const GUEST_UID = "guest_bob_456";
+const OUTSIDER_UID = "outsider_eve_789";
+const EVENT_CODE = "SNAP27";
+const PHOTO_ID = "9998234567890_abc123";
+const SAMPLE_THUMB = "data_sample_base64_thumbnail_payload_bytes_12345";
+const SAMPLE_FULL = "data_sample_base64_full_resolution_payload_bytes_1234567890";
+
+const [emulatorHost, emulatorPortStr] = (
+  process.env.FIRESTORE_EMULATOR_HOST || "127.0.0.1:8085"
+).split(":");
+const emulatorPort = parseInt(emulatorPortStr, 10);
+
+function pastDate(offsetMs = 5000) {
+  return new Date(Date.now() - offsetMs);
+}
+
+function makeEventPayload(overrides = {}) {
+  const ts = pastDate(10000);
+  return {
+    eventCode: EVENT_CODE,
+    title: "Midnight Rooftop Roll",
+    hostUid: HOST_UID,
+    hostName: "Alice",
+    hostPinHash: "a665a45920422f9d417e4867efdc4fb8a04a1f3fff1fa07e998e86f7f7a27ae3",
+    maxShotsPerGuest: 27,
+    revealMode: "INSTANT",
+    revealAtEpochMs: 0,
+    totalPhotosCount: 0,
+    createdAt: ts,
+    updatedAt: ts,
+    ...overrides,
+  };
+}
+
+function makeGuestPayload(uid, overrides = {}) {
+  const ts = pastDate(8000);
+  return {
+    guestUid: uid,
+    eventCode: EVENT_CODE,
+    hostUid: HOST_UID,
+    nickname: uid === HOST_UID ? "Alice" : "Bob",
+    shotsTaken: 0,
+    maxShots: 27,
+    createdAt: ts,
+    updatedAt: ts,
+    ...overrides,
+  };
+}
+
+function makePhotoPayload(uid, overrides = {}) {
+  const ts = pastDate(5000);
+  return {
+    eventCode: EVENT_CODE,
+    feedKey: `${EVENT_CODE}_VISIBLE`,
+    guestUid: uid,
+    hostUid: HOST_UID,
+    guestName: "Bob",
+    preset: "RUBY_NOIR",
+    dateStampText: "26'12'15",
+    shotNumber: 1,
+    aspectRatio: 0.75,
+    thumbBase64: SAMPLE_THUMB,
+    likeCount: 0,
+    hiddenByHost: false,
+    createdAt: ts,
+    updatedAt: ts,
+    ...overrides,
+  };
+}
+
+function makeFullResPayload(uid, overrides = {}) {
+  return {
+    eventCode: EVENT_CODE,
+    guestUid: uid,
+    hostUid: HOST_UID,
+    fullBase64: SAMPLE_FULL,
+    width: 1200,
+    height: 1600,
+    createdAt: pastDate(5000),
+    ...overrides,
+  };
+}
+
+before(async () => {
+  const rules = fs.readFileSync("./firestore.rules", "utf8");
+  testEnv = await initializeTestEnvironment({
+    projectId: PROJECT_ID,
+    firestore: {
+      rules,
+      host: emulatorHost,
+      port: emulatorPort,
+    },
+  });
+});
+
+after(async () => {
+  if (testEnv) {
+    await testEnv.cleanup();
+  }
+});
+
+beforeEach(async () => {
+  if (testEnv) {
+    await testEnv.clearFirestore();
+  }
+});
+
+async function seedEventAndGuest() {
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("events").doc(EVENT_CODE).set(makeEventPayload());
+    await db
+      .collection("events")
+      .doc(EVENT_CODE)
+      .collection("guests")
+      .doc(GUEST_UID)
+      .set(makeGuestPayload(GUEST_UID));
+    await db
+      .collection("events")
+      .doc(EVENT_CODE)
+      .collection("guests")
+      .doc(HOST_UID)
+      .set(makeGuestPayload(HOST_UID));
+  });
+}
+
+test("Unauthenticated users are blocked from reading or writing events and photos", async () => {
+  await seedEventAndGuest();
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  await assertFails(unauthDb.collection("events").doc(EVENT_CODE).get());
+  await assertFails(unauthDb.collection("events").get());
+  await assertFails(
+    unauthDb
+      .collection("events")
+      .doc("NEW999")
+      .set(makeEventPayload({ eventCode: "NEW999" }))
+  );
+  await assertFails(
+    unauthDb
+      .collection("events")
+      .doc(EVENT_CODE)
+      .collection("photos")
+      .where("feedKey", "==", `${EVENT_CODE}_VISIBLE`)
+      .get()
+  );
+});
+
+test("Host can create event, update reveal settings, and cannot list all events", async () => {
+  const hostDb = testEnv.authenticatedContext(HOST_UID).firestore();
+  await assertSucceeds(
+    hostDb.collection("events").doc(EVENT_CODE).set(makeEventPayload())
+  );
+  await assertFails(hostDb.collection("events").get());
+
+  // Host toggles reveal mode
+  await assertSucceeds(
+    hostDb.collection("events").doc(EVENT_CODE).update({
+      revealMode: "SCHEDULED",
+      revealAtEpochMs: Date.now() + 3600000,
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  // Reject ghost field / shadow update
+  await assertFails(
+    hostDb.collection("events").doc(EVENT_CODE).update({
+      isVerified: true,
+      updatedAt: pastDate(500),
+    })
+  );
+
+  // Reject future timestamp
+  await assertFails(
+    hostDb.collection("events").doc(EVENT_CODE).update({
+      title: "Tampered Time",
+      updatedAt: new Date(Date.now() + 60000),
+    })
+  );
+});
+
+test("Guest can join event, record joinedEvent pass, and cannot hijack host config", async () => {
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("events").doc(EVENT_CODE).set(makeEventPayload());
+  });
+
+  const guestDb = testEnv.authenticatedContext(GUEST_UID).firestore();
+  await assertSucceeds(guestDb.collection("events").doc(EVENT_CODE).get());
+  await assertSucceeds(
+    guestDb
+      .collection("events")
+      .doc(EVENT_CODE)
+      .collection("guests")
+      .doc(GUEST_UID)
+      .set(makeGuestPayload(GUEST_UID))
+  );
+
+  await assertSucceeds(
+    guestDb
+      .collection("users")
+      .doc(GUEST_UID)
+      .collection("joinedEvents")
+      .doc(EVENT_CODE)
+      .set({
+        eventCode: EVENT_CODE,
+        title: "Midnight Rooftop Roll",
+        nickname: "Bob",
+        role: "GUEST",
+        createdAt: pastDate(4000),
+        updatedAt: pastDate(4000),
+      })
+  );
+
+  // Guest cannot modify event reveal mode
+  await assertFails(
+    guestDb.collection("events").doc(EVENT_CODE).update({
+      revealMode: "SCHEDULED",
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  // Cross-user isolation on /users/{uid}/joinedEvents
+  const outsiderDb = testEnv.authenticatedContext(OUTSIDER_UID).firestore();
+  await assertFails(
+    outsiderDb
+      .collection("users")
+      .doc(GUEST_UID)
+      .collection("joinedEvents")
+      .get()
+  );
+});
+
+test("Joined guest can check non-existent photoId, upload 4-doc batch, and query scoped gallery feeds", async () => {
+  await seedEventAndGuest();
+  const guestDb = testEnv.authenticatedContext(GUEST_UID).firestore();
+  const outsiderDb = testEnv.authenticatedContext(OUTSIDER_UID).firestore();
+
+  const eventRef = guestDb.collection("events").doc(EVENT_CODE);
+  const photoRef = eventRef.collection("photos").doc(PHOTO_ID);
+  const payloadRef = eventRef.collection("photoPayloads").doc(PHOTO_ID);
+  const guestRef = eventRef.collection("guests").doc(GUEST_UID);
+
+  // Mirror Kotlin uploadProcessedShot idempotency check on non-existent photoId
+  await assertSucceeds(photoRef.get());
+  // Outsider still cannot probe non-existent photoId
+  await assertFails(
+    outsiderDb.collection("events").doc(EVENT_CODE).collection("photos").doc(PHOTO_ID).get()
+  );
+
+  // Mirror Kotlin 4-operation WriteBatch (photo + payload + totalPhotosCount + shotsTaken)
+  const uploadBatch = guestDb.batch();
+  uploadBatch.set(photoRef, makePhotoPayload(GUEST_UID));
+  uploadBatch.set(payloadRef, makeFullResPayload(GUEST_UID));
+  uploadBatch.update(eventRef, { totalPhotosCount: 1, updatedAt: pastDate(1000) });
+  uploadBatch.update(guestRef, { shotsTaken: 1, updatedAt: pastDate(1000) });
+  await assertSucceeds(uploadBatch.commit());
+
+  // Scoped Kotlin queries succeed
+  await assertSucceeds(
+    guestDb
+      .collection("events")
+      .doc(EVENT_CODE)
+      .collection("photos")
+      .where("feedKey", "==", `${EVENT_CODE}_VISIBLE`)
+      .get()
+  );
+  await assertSucceeds(
+    guestDb
+      .collection("events")
+      .doc(EVENT_CODE)
+      .collection("photos")
+      .where("guestUid", "==", GUEST_UID)
+      .get()
+  );
+
+  // Unfiltered list on photos MUST fail
+  await assertFails(
+    guestDb.collection("events").doc(EVENT_CODE).collection("photos").get()
+  );
+  // Listing full-res payloads MUST fail
+  await assertFails(
+    guestDb.collection("events").doc(EVENT_CODE).collection("photoPayloads").get()
+  );
+  // Outsider cannot read full-res payload
+  await assertFails(
+    outsiderDb
+      .collection("events")
+      .doc(EVENT_CODE)
+      .collection("photoPayloads")
+      .doc(PHOTO_ID)
+      .get()
+  );
+});
+
+test("Atomic like batch succeeds and tampered likeCount without like doc fails", async () => {
+  await seedEventAndGuest();
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx
+      .firestore()
+      .collection("events")
+      .doc(EVENT_CODE)
+      .collection("photos")
+      .doc(PHOTO_ID)
+      .set(makePhotoPayload(GUEST_UID));
+  });
+
+  const guestDb = testEnv.authenticatedContext(GUEST_UID).firestore();
+  const photoRef = guestDb
+    .collection("events")
+    .doc(EVENT_CODE)
+    .collection("photos")
+    .doc(PHOTO_ID);
+  const likeRef = photoRef.collection("likes").doc(GUEST_UID);
+  const userLikeRef = guestDb
+    .collection("users")
+    .doc(GUEST_UID)
+    .collection("eventLikes")
+    .doc(PHOTO_ID);
+
+  // Standalone likeCount tampering without creating like doc fails
+  await assertFails(
+    photoRef.update({ likeCount: 1, updatedAt: pastDate(1000) })
+  );
+
+  // Atomic batch like succeeds
+  const likeBatch = guestDb.batch();
+  likeBatch.set(likeRef, {
+    guestUid: GUEST_UID,
+    eventCode: EVENT_CODE,
+    photoId: PHOTO_ID,
+    createdAt: pastDate(1000),
+  });
+  likeBatch.set(userLikeRef, {
+    eventCode: EVENT_CODE,
+    photoId: PHOTO_ID,
+    createdAt: pastDate(1000),
+  });
+  likeBatch.update(photoRef, {
+    likeCount: 1,
+    updatedAt: pastDate(1000),
+  });
+  await assertSucceeds(likeBatch.commit());
+
+  // Atomic batch unlike succeeds
+  const unlikeBatch = guestDb.batch();
+  unlikeBatch.delete(likeRef);
+  unlikeBatch.delete(userLikeRef);
+  unlikeBatch.update(photoRef, {
+    likeCount: 0,
+    updatedAt: pastDate(500),
+  });
+  await assertSucceeds(unlikeBatch.commit());
+});
+
+test("Host can moderate (hide/restore) photos and list all event photos; guest cannot moderate", async () => {
+  await seedEventAndGuest();
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx
+      .firestore()
+      .collection("events")
+      .doc(EVENT_CODE)
+      .collection("photos")
+      .doc(PHOTO_ID)
+      .set(makePhotoPayload(GUEST_UID));
+  });
+
+  const guestDb = testEnv.authenticatedContext(GUEST_UID).firestore();
+  const hostDb = testEnv.authenticatedContext(HOST_UID).firestore();
+
+  // Guest cannot hide photo
+  await assertFails(
+    guestDb
+      .collection("events")
+      .doc(EVENT_CODE)
+      .collection("photos")
+      .doc(PHOTO_ID)
+      .update({
+        hiddenByHost: true,
+        feedKey: `${EVENT_CODE}_HIDDEN`,
+        updatedAt: pastDate(1000),
+      })
+  );
+
+  // Host can hide photo
+  await assertSucceeds(
+    hostDb
+      .collection("events")
+      .doc(EVENT_CODE)
+      .collection("photos")
+      .doc(PHOTO_ID)
+      .update({
+        hiddenByHost: true,
+        feedKey: `${EVENT_CODE}_HIDDEN`,
+        updatedAt: pastDate(1000),
+      })
+  );
+
+  // Host can list all photos for moderation
+  await assertSucceeds(
+    hostDb
+      .collection("events")
+      .doc(EVENT_CODE)
+      .collection("photos")
+      .where("hostUid", "==", HOST_UID)
+      .get()
+  );
+
+  // Host can list guests for event metrics
+  await assertSucceeds(
+    hostDb
+      .collection("events")
+      .doc(EVENT_CODE)
+      .collection("guests")
+      .where("hostUid", "==", HOST_UID)
+      .get()
+  );
+});
+
+test("Host can upload event start coverBase64 and guest can upload NO_FILTER shot", async () => {
+  const hostDb = testEnv.authenticatedContext(HOST_UID).firestore();
+  const guestDb = testEnv.authenticatedContext(GUEST_UID).firestore();
+
+  await assertSucceeds(
+    hostDb.collection("events").doc(EVENT_CODE).set(
+      makeEventPayload({ coverBase64: SAMPLE_THUMB })
+    )
+  );
+  await assertSucceeds(
+    hostDb.collection("events").doc(EVENT_CODE).update({
+      coverBase64: `${SAMPLE_THUMB}_updated`,
+      updatedAt: pastDate(500),
+    })
+  );
+  await assertSucceeds(
+    guestDb.collection("events").doc(EVENT_CODE).collection("guests").doc(GUEST_UID).set(
+      makeGuestPayload(GUEST_UID)
+    )
+  );
+  await assertSucceeds(
+    guestDb.collection("users").doc(GUEST_UID).collection("joinedEvents").doc(EVENT_CODE).set({
+      eventCode: EVENT_CODE,
+      title: "Midnight Rooftop Roll",
+      nickname: "Bob",
+      role: "GUEST",
+      coverBase64: SAMPLE_THUMB,
+      createdAt: pastDate(400),
+      updatedAt: pastDate(400),
+    })
+  );
+
+  // Guest cannot overwrite host's event cover photo
+  await assertFails(
+    guestDb.collection("events").doc(EVENT_CODE).update({
+      coverBase64: "hijacked_cover",
+      updatedAt: pastDate(300),
+    })
+  );
+
+  // Guest can upload a NO_FILTER shot
+  const eventRef = guestDb.collection("events").doc(EVENT_CODE);
+  const photoRef = eventRef.collection("photos").doc(PHOTO_ID);
+  const payloadRef = eventRef.collection("photoPayloads").doc(PHOTO_ID);
+  const guestRef = eventRef.collection("guests").doc(GUEST_UID);
+  const batch = guestDb.batch();
+  batch.set(photoRef, makePhotoPayload(GUEST_UID, { preset: "NO_FILTER" }));
+  batch.set(payloadRef, makeFullResPayload(GUEST_UID));
+  batch.update(eventRef, { totalPhotosCount: 1, updatedAt: pastDate(200) });
+  batch.update(guestRef, { shotsTaken: 1, updatedAt: pastDate(200) });
+  await assertSucceeds(batch.commit());
+});
+

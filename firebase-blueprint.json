@@ -1,0 +1,172 @@
+{
+  "entities": {
+    "EventDoc": {
+      "title": "EventDoc",
+      "description": "Disposable camera event room keyed by eventCode",
+      "type": "object",
+      "properties": {
+        "eventCode": { "type": "string", "description": "Uppercase alphanumeric event join code" },
+        "title": { "type": "string", "description": "Display title of the event" },
+        "hostUid": { "type": "string", "description": "Firebase UID of the event host" },
+        "hostName": { "type": "string", "description": "Display name of the host" },
+        "hostPinHash": { "type": "string", "description": "SHA-256 hex digest of optional 4-digit host PIN" },
+        "maxShotsPerGuest": { "type": "integer", "description": "Film roll limit per guest (1..100, default 27)" },
+        "revealMode": { "type": "string", "enum": ["INSTANT", "SCHEDULED"], "description": "Immediate vs scheduled film development reveal" },
+        "revealAtEpochMs": { "type": "integer", "description": "UTC epoch milliseconds when scheduled reveal unlocks" },
+        "totalPhotosCount": { "type": "integer", "description": "Counter of total uploaded frames in this event" },
+        "coverBase64": { "type": "string", "description": "Optional compressed Base64 JPEG start cover photo uploaded by the host" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp written with FieldValue.serverTimestamp()" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp written with FieldValue.serverTimestamp()" }
+      },
+      "required": [
+        "eventCode",
+        "title",
+        "hostUid",
+        "hostName",
+        "hostPinHash",
+        "maxShotsPerGuest",
+        "revealMode",
+        "revealAtEpochMs",
+        "totalPhotosCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "JoinedEventRef": {
+      "title": "JoinedEventRef",
+      "description": "User-scoped index of events joined or hosted by the user",
+      "type": "object",
+      "properties": {
+        "eventCode": { "type": "string" },
+        "title": { "type": "string" },
+        "nickname": { "type": "string" },
+        "role": { "type": "string", "enum": ["HOST", "GUEST"] },
+        "coverBase64": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["eventCode", "title", "nickname", "role", "createdAt", "updatedAt"]
+    },
+    "GuestRollDoc": {
+      "title": "GuestRollDoc",
+      "description": "Per-guest film roll state inside an event",
+      "type": "object",
+      "properties": {
+        "guestUid": { "type": "string" },
+        "eventCode": { "type": "string" },
+        "hostUid": { "type": "string" },
+        "nickname": { "type": "string" },
+        "shotsTaken": { "type": "integer" },
+        "maxShots": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["guestUid", "eventCode", "hostUid", "nickname", "shotsTaken", "maxShots", "createdAt", "updatedAt"]
+    },
+    "EventPhotoDoc": {
+      "title": "EventPhotoDoc",
+      "description": "Lightweight gallery feed photo entry with 480px compressed thumbnail",
+      "type": "object",
+      "properties": {
+        "eventCode": { "type": "string" },
+        "feedKey": { "type": "string", "description": "Single-field index key combining eventCode and visibility (CODE_VISIBLE or CODE_HIDDEN)" },
+        "guestUid": { "type": "string" },
+        "hostUid": { "type": "string" },
+        "guestName": { "type": "string" },
+        "preset": { "type": "string", "enum": ["NO_FILTER", "WARM_GOLD", "CRISP_FUJI", "BW_RETRO", "RUBY_NOIR"] },
+        "dateStampText": { "type": "string" },
+        "shotNumber": { "type": "integer" },
+        "aspectRatio": { "type": "number" },
+        "thumbBase64": { "type": "string" },
+        "likeCount": { "type": "integer" },
+        "hiddenByHost": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "eventCode",
+        "feedKey",
+        "guestUid",
+        "hostUid",
+        "guestName",
+        "preset",
+        "dateStampText",
+        "shotNumber",
+        "aspectRatio",
+        "thumbBase64",
+        "likeCount",
+        "hiddenByHost",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PhotoPayloadDoc": {
+      "title": "PhotoPayloadDoc",
+      "description": "On-demand high-resolution processed photo payload fetched only for Lightbox and Bulk Export",
+      "type": "object",
+      "properties": {
+        "eventCode": { "type": "string" },
+        "guestUid": { "type": "string" },
+        "hostUid": { "type": "string" },
+        "fullBase64": { "type": "string" },
+        "width": { "type": "integer" },
+        "height": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["eventCode", "guestUid", "hostUid", "fullBase64", "width", "height", "createdAt"]
+    },
+    "PhotoLikeDoc": {
+      "title": "PhotoLikeDoc",
+      "description": "Per-guest unique like marker paired atomically with EventPhotoDoc.likeCount",
+      "type": "object",
+      "properties": {
+        "guestUid": { "type": "string" },
+        "eventCode": { "type": "string" },
+        "photoId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["guestUid", "eventCode", "photoId", "createdAt"]
+    },
+    "UserEventLikeDoc": {
+      "title": "UserEventLikeDoc",
+      "description": "User-scoped index of liked photos for O(1) heart state rendering in gallery feeds",
+      "type": "object",
+      "properties": {
+        "eventCode": { "type": "string" },
+        "photoId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["eventCode", "photoId", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/events/{eventCode}": {
+      "schema": { "$ref": "#/entities/EventDoc" },
+      "description": "Event metadata and reveal settings keyed by uppercase eventCode"
+    },
+    "/users/{userId}/joinedEvents/{eventCode}": {
+      "schema": { "$ref": "#/entities/JoinedEventRef" },
+      "description": "User's joined and hosted event passes"
+    },
+    "/events/{eventCode}/guests/{guestUid}": {
+      "schema": { "$ref": "#/entities/GuestRollDoc" },
+      "description": "Guest nickname and film roll exposure counter"
+    },
+    "/events/{eventCode}/photos/{photoId}": {
+      "schema": { "$ref": "#/entities/EventPhotoDoc" },
+      "description": "Paginated shared event gallery feed with 480px thumbnails"
+    },
+    "/events/{eventCode}/photoPayloads/{photoId}": {
+      "schema": { "$ref": "#/entities/PhotoPayloadDoc" },
+      "description": "On-demand high-resolution photo prints"
+    },
+    "/events/{eventCode}/photos/{photoId}/likes/{guestUid}": {
+      "schema": { "$ref": "#/entities/PhotoLikeDoc" },
+      "description": "Atomic per-guest photo reaction document"
+    },
+    "/users/{userId}/eventLikes/{photoId}": {
+      "schema": { "$ref": "#/entities/UserEventLikeDoc" },
+      "description": "Per-user liked photo index for instant gallery heart state"
+    }
+  }
+}

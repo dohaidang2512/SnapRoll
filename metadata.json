@@ -1,0 +1,6 @@
+{
+  "name": "SnapRoll",
+  "description": "Disposable event camera and shared gallery app with a dark monochrome Liquid Glass UI, on-device film simulation, Room offline upload queue, and Firebase Firestore cloud sync.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

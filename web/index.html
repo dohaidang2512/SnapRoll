@@ -1,0 +1,1164 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#0A0A0E" />
+  <title>SnapRoll — Disposable Event Camera</title>
+  <style>
+    :root {
+      --bg-top: #16090D;
+      --bg-bottom: #070709;
+      --accent: #E11D48;
+      --accent-glow: #FF2E54;
+      --glass: rgba(24, 24, 30, 0.72);
+      --glass-deep: rgba(14, 14, 19, 0.88);
+      --edge-top: rgba(255, 255, 255, 0.28);
+      --edge-bot: rgba(255, 255, 255, 0.08);
+      --text: #F8F8FC;
+      --muted: #A1A1AA;
+      --amber: #FF9F1C;
+    }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    html, body {
+      margin: 0; padding: 0; width: 100%; min-height: 100dvh;
+      background: radial-gradient(circle at 20% 10%, color-mix(in srgb, var(--accent-glow) 22%, transparent), transparent 55%),
+                  linear-gradient(180deg, var(--bg-top), var(--bg-bottom) 60%, #050507);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Roboto, sans-serif;
+      overscroll-behavior: none;
+    }
+    .glass {
+      background: var(--glass);
+      backdrop-filter: blur(20px) saturate(180%);
+      -webkit-backdrop-filter: blur(20px) saturate(180%);
+      border: 1px solid var(--edge-bot);
+      border-top-color: var(--edge-top);
+      box-shadow: 0 12px 32px rgba(0,0,0,0.48);
+    }
+    .glass-deep {
+      background: var(--glass-deep);
+      backdrop-filter: blur(24px) saturate(180%);
+      -webkit-backdrop-filter: blur(24px) saturate(180%);
+      border: 1px solid var(--edge-bot);
+      border-top-color: var(--edge-top);
+      box-shadow: 0 16px 40px rgba(0,0,0,0.65);
+    }
+    .mono { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-variant-numeric: tabular-nums; }
+    .app-shell {
+      max-width: 540px; margin: 0 auto; min-height: 100dvh;
+      display: flex; flex-direction: column;
+      padding: calc(env(safe-area-inset-top, 12px) + 10px) 16px calc(env(safe-area-inset-bottom, 12px) + 116px);
+    }
+    .topbar {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      margin-bottom: 14px;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; }
+    .brand-dot {
+      width: 12px; height: 12px; border-radius: 50%;
+      background: var(--accent-glow);
+      box-shadow: 0 0 14px var(--accent-glow);
+    }
+    .brand-title { font-size: 18px; font-weight: 800; letter-spacing: -0.02em; }
+    .brand-sub { font-size: 12px; color: var(--muted); }
+    .pill-btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+      min-height: 40px; padding: 0 14px; border-radius: 999px;
+      color: var(--text); font-size: 13px; font-weight: 600; cursor: pointer;
+      transition: transform 0.14s ease, border-color 0.2s ease, background 0.2s ease;
+    }
+    .pill-btn:active { transform: scale(0.95); }
+    .pill-btn.active {
+      background: var(--accent);
+      border-color: rgba(255,255,255,0.45);
+      box-shadow: 0 0 20px color-mix(in srgb, var(--accent) 45%, transparent);
+    }
+    .card { border-radius: 26px; padding: 20px; }
+    .cover-hero {
+      width: 100%; height: 196px; border-radius: 20px; overflow: hidden;
+      margin-bottom: 16px; position: relative; border: 1px solid var(--edge-top);
+    }
+    .cover-hero img { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .cover-hero::after {
+      content: ""; position: absolute; inset: 0;
+      background: linear-gradient(180deg, rgba(7,7,9,0.12), rgba(7,7,9,0.72));
+    }
+    .input-field {
+      width: 100%; height: 50px; border-radius: 16px;
+      border: 1px solid rgba(255,255,255,0.16);
+      background: rgba(10,10,14,0.65); color: var(--text);
+      padding: 0 16px; font-size: 15px; outline: none;
+    }
+    .input-field:focus { border-color: var(--accent-glow); }
+    .primary-btn {
+      width: 100%; min-height: 52px; border: none; border-radius: 999px;
+      background: linear-gradient(180deg, var(--accent-glow), var(--accent));
+      color: #fff; font-size: 15px; font-weight: 700; cursor: pointer;
+      box-shadow: 0 8px 24px color-mix(in srgb, var(--accent) 45%, transparent);
+      transition: transform 0.14s ease, opacity 0.2s ease;
+    }
+    .primary-btn:active { transform: scale(0.97); }
+    .primary-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+    .viewfinder-wrap {
+      position: relative; width: 100%; aspect-ratio: 3/4; max-height: 58dvh;
+      border-radius: 28px; overflow: hidden; background: #050507;
+      border: 1px solid var(--edge-top);
+      box-shadow: 0 20px 50px rgba(0,0,0,0.65);
+    }
+    #cameraVideo { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .vf-fallback {
+      position: absolute; inset: 0; display: flex; flex-direction: column;
+      align-items: center; justify-content: center; text-align: center;
+      padding: 28px; gap: 12px;
+      background: radial-gradient(circle at center, rgba(255,255,255,0.06), #07070a);
+    }
+    .vf-date {
+      position: absolute; bottom: 14px; right: 16px;
+      color: var(--amber); font-weight: 700; font-size: 14px; letter-spacing: 1px;
+      text-shadow: 0 0 8px rgba(255,159,28,0.65), 0 1px 2px #000;
+      pointer-events: none;
+    }
+    .lut-strip {
+      display: flex; gap: 8px; overflow-x: auto; padding: 12px 2px;
+      scrollbar-width: none;
+    }
+    .lut-strip::-webkit-scrollbar { display: none; }
+    .shutter-row {
+      display: flex; align-items: center; justify-content: center;
+      padding: 6px 10px 0;
+    }
+    .shutter-outer {
+      width: 82px; height: 82px; border-radius: 50%; padding: 7px;
+      background: linear-gradient(180deg, rgba(44,44,54,0.85), rgba(16,16,22,0.92));
+      border: 2px solid var(--edge-top);
+      box-shadow: 0 0 28px color-mix(in srgb, var(--accent) 40%, transparent);
+      cursor: pointer; display: flex; align-items: center; justify-content: center;
+    }
+    .shutter-inner {
+      width: 100%; height: 100%; border-radius: 50%;
+      background: linear-gradient(180deg, var(--accent-glow), var(--accent));
+      border: 1px solid rgba(255,255,255,0.55);
+      transition: transform 0.12s ease;
+    }
+    .shutter-outer:active .shutter-inner { transform: scale(0.86); }
+    .shutter-outer:disabled { opacity: 0.4; cursor: not-allowed; }
+    .gallery-grid {
+      display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px;
+      margin-top: 10px;
+    }
+    .photo-card {
+      border-radius: 20px; overflow: hidden; position: relative;
+      display: flex; flex-direction: column; transition: border-color 0.15s ease;
+    }
+    .photo-card.selected {
+      border: 2px solid var(--accent-glow);
+      box-shadow: 0 0 20px color-mix(in srgb, var(--accent) 40%, transparent);
+    }
+    .photo-img-wrap {
+      position: relative; width: 100%; aspect-ratio: 3/4; background: #14141A;
+      overflow: hidden; cursor: pointer;
+    }
+    .photo-img-wrap img { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .select-check {
+      position: absolute; top: 8px; left: 8px; width: 26px; height: 26px;
+      border-radius: 50%; background: rgba(10,10,14,0.72); border: 1.5px solid #fff;
+      display: flex; align-items: center; justify-content: center; font-size: 14px; font-weight: 800;
+    }
+    .photo-card.selected .select-check { background: var(--accent); border-color: #fff; }
+    .photo-meta {
+      padding: 10px 12px; display: flex; align-items: center; justify-content: space-between; gap: 6px;
+    }
+    .photo-name { font-size: 13px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .photo-sub { font-size: 11px; color: var(--muted); }
+    .heart-btn {
+      display: inline-flex; align-items: center; gap: 4px; border: none;
+      background: rgba(255,255,255,0.08); color: var(--text);
+      padding: 6px 10px; border-radius: 999px; font-size: 12px; font-weight: 700;
+      cursor: pointer;
+    }
+    .heart-btn.liked { background: color-mix(in srgb, var(--accent) 26%, transparent); color: var(--accent-glow); }
+    .center-hub-tray {
+      position: fixed; left: 50%; bottom: calc(env(safe-area-inset-bottom, 12px) + 74px);
+      transform: translateX(-50%); z-index: 42;
+      width: min(92vw, 440px); padding: 14px; border-radius: 24px;
+      display: flex; flex-wrap: wrap; gap: 8px; justify-content: center;
+    }
+    .bottom-dock {
+      position: fixed; left: 50%; bottom: calc(env(safe-area-inset-bottom, 12px) + 12px);
+      transform: translateX(-50%); z-index: 40;
+      display: flex; align-items: center; gap: 6px; padding: 5px; border-radius: 999px;
+    }
+    .center-hub-btn {
+      width: 44px; height: 44px; border-radius: 50%; border: 1px solid var(--edge-top);
+      background: linear-gradient(180deg, rgba(44,44,56,0.9), rgba(20,20,28,0.95));
+      color: var(--text); font-size: 18px; font-weight: 800; cursor: pointer;
+      display: inline-flex; align-items: center; justify-content: center;
+      transition: transform 0.16s ease, background 0.16s ease;
+    }
+    .center-hub-btn.open {
+      background: linear-gradient(180deg, var(--accent-glow), var(--accent));
+      transform: scale(1.06);
+    }
+    .flash-overlay {
+      position: fixed; inset: 0; background: #FFF8EB; opacity: 0; pointer-events: none;
+      z-index: 90; transition: opacity 0.25s ease;
+    }
+    .flash-overlay.show { opacity: 0.94; transition: none; }
+    .toast {
+      position: fixed; top: calc(env(safe-area-inset-top, 12px) + 12px); left: 50%;
+      transform: translateX(-50%) translateY(-80px);
+      z-index: 95; padding: 10px 18px; border-radius: 999px;
+      font-size: 13px; font-weight: 600; transition: transform 0.25s ease;
+      max-width: 90vw; text-align: center;
+    }
+    .toast.show { transform: translateX(-50%) translateY(0); }
+    .lightbox {
+      position: fixed; inset: 0; z-index: 80; background: rgba(5,5,8,0.95);
+      display: none; flex-direction: column; justify-content: space-between;
+      padding: calc(env(safe-area-inset-top, 16px) + 12px) 16px calc(env(safe-area-inset-bottom, 16px) + 16px);
+    }
+    .lightbox.open { display: flex; }
+    .lightbox img {
+      max-width: 100%; max-height: 70dvh; object-fit: contain; border-radius: 18px;
+      margin: auto;
+    }
+    .hidden { display: none !important; }
+    .badge {
+      display: inline-flex; align-items: center; gap: 5px;
+      padding: 4px 10px; border-radius: 999px; font-size: 11px; font-weight: 700;
+      background: rgba(255,255,255,0.1); color: var(--text);
+    }
+  </style>
+</head>
+<body>
+  <div id="flashOverlay" class="flash-overlay"></div>
+  <div id="toast" class="toast glass-deep"></div>
+
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-dot"></span>
+        <div>
+          <div class="brand-title" id="headerTitle">SnapRoll</div>
+          <div class="brand-sub mono" id="headerSubtitle">35MM WEB CAMERA</div>
+        </div>
+      </div>
+      <div style="display:flex; gap:8px; align-items:center;">
+        <button id="langBtn" class="pill-btn glass mono" type="button">EN</button>
+        <button id="shotBadge" class="pill-btn glass mono hidden" type="button">27/27</button>
+      </div>
+    </header>
+
+    <!-- Guest Onboarding Card with Event Start Cover -->
+    <section id="joinSection" class="card glass" style="margin-top: 12px;">
+      <div id="eventCoverWrap" class="cover-hero hidden">
+        <img id="eventCoverImg" alt="Event start cover" />
+      </div>
+      <div class="badge mono" style="margin-bottom: 12px;" id="joinModeBadge">NO APP REQUIRED · WEB ROLL</div>
+      <h1 style="margin: 0 0 8px; font-size: 26px; line-height: 1.15;" id="joinHeadline">Shoot the night. Develop together.</h1>
+      <p style="margin: 0 0 18px; color: var(--muted); font-size: 14px; line-height: 1.45;" id="joinDesc">
+        Enter your nickname to load your disposable 35mm film roll right in your browser.
+      </p>
+      <div style="display: flex; flex-direction: column; gap: 12px;">
+        <div>
+          <label style="display:block; font-size:12px; color:var(--muted); margin-bottom:6px;" id="lblCode">Event Code</label>
+          <input id="codeInput" class="input-field mono" maxlength="12" placeholder="SNAP27" />
+        </div>
+        <div>
+          <label style="display:block; font-size:12px; color:var(--muted); margin-bottom:6px;" id="lblNick">Your Nickname</label>
+          <input id="nickInput" class="input-field" maxlength="30" placeholder="Minh / Alex..." />
+        </div>
+        <button id="joinBtn" class="primary-btn" type="button">Load Film Roll</button>
+      </div>
+    </section>
+
+    <!-- Camera Tab -->
+    <main id="cameraSection" class="hidden">
+      <div class="viewfinder-wrap">
+        <video id="cameraVideo" autoplay playsinline muted></video>
+        <div id="cameraFallback" class="vf-fallback hidden">
+          <div style="font-size: 40px;">🎞️</div>
+          <div style="font-size: 17px; font-weight: 700;" id="fallbackTitle">Tap Shutter to Snap with Your Camera</div>
+          <div style="font-size: 13px; color: var(--muted); max-width: 280px;" id="fallbackBody">
+            Your browser will open the native camera and process your shot locally.
+          </div>
+          <button id="fallbackPickBtn" class="pill-btn active" type="button" style="margin-top: 6px;">Open Mobile Camera</button>
+        </div>
+        <div id="vfDateStamp" class="vf-date mono">26'12'15</div>
+      </div>
+
+      <!-- Film LUT Selector (starts with Original / No Filter) -->
+      <div class="lut-strip" id="lutStrip"></div>
+
+      <!-- Centered Shutter Control -->
+      <div class="shutter-row">
+        <button id="shutterBtn" class="shutter-outer" type="button" aria-label="Capture photo">
+          <span class="shutter-inner"></span>
+        </button>
+      </div>
+      <input id="nativeCaptureInput" type="file" accept="image/*" capture="environment" class="hidden" />
+      <canvas id="workCanvas" class="hidden"></canvas>
+    </main>
+
+    <!-- Shared Event Gallery Tab -->
+    <section id="gallerySection" class="hidden">
+      <div id="darkroomCard" class="card glass hidden" style="text-align:center; margin-top: 12px;">
+        <div style="font-size: 42px; margin-bottom: 8px;">🧪</div>
+        <h2 style="margin: 0 0 8px;" id="darkroomTitle">Developing in Darkroom</h2>
+        <p style="margin: 0 0 16px; color: var(--muted); font-size: 14px;" id="darkroomBody">
+          All guest frames are safely queued and will unlock together when the timer hits zero.
+        </p>
+        <div id="countdownClock" class="mono" style="font-size: 32px; font-weight: 800; color: var(--accent-glow); margin-bottom: 14px;">00:00:00</div>
+        <button id="keepShootingBtn" class="primary-btn" type="button">Keep Shooting</button>
+      </div>
+
+      <div id="galleryLiveWrap">
+        <div id="galleryEmpty" class="card glass hidden" style="text-align:center; margin-top: 16px;">
+          <div style="font-size: 32px; margin-bottom: 8px;">🎞️</div>
+          <div style="font-weight:700; margin-bottom:6px;" id="emptyTitle">First frames coming soon</div>
+          <div style="font-size:13px; color:var(--muted);" id="emptyBody">Snap your first exposure to start building the shared event roll.</div>
+        </div>
+        <div id="galleryGrid" class="gallery-grid"></div>
+      </div>
+    </section>
+  </div>
+
+  <!-- Expandable Center Hub Tools Tray (All button tags consolidated into the Center Button!) -->
+  <div id="centerHubTray" class="center-hub-tray glass-deep hidden">
+    <!-- Camera Tags -->
+    <button id="flashToggleBtn" class="pill-btn glass cam-tool" type="button">⚡ Off</button>
+    <button id="dateToggleBtn" class="pill-btn glass mono cam-tool" type="button">DATE ON</button>
+    <button id="flipCamBtn" class="pill-btn glass cam-tool" type="button">↺ Flip</button>
+    <button id="queueBadgeBtn" class="pill-btn glass mono cam-tool" type="button">Sync</button>
+    <!-- Gallery Tags -->
+    <button id="filterAllBtn" class="pill-btn glass active gal-tool hidden" type="button">All Guests</button>
+    <button id="filterMineBtn" class="pill-btn glass gal-tool hidden" type="button">My Roll</button>
+    <button id="sortBtn" class="pill-btn glass gal-tool hidden" type="button">Newest</button>
+    <button id="selectModeBtn" class="pill-btn glass gal-tool hidden" type="button">☑ Select</button>
+    <button id="refreshBtn" class="pill-btn glass gal-tool hidden" type="button">↻ Refresh</button>
+  </div>
+
+  <!-- Multi-Select Download Floating Bar -->
+  <nav id="selectDownloadBar" class="bottom-dock glass-deep hidden">
+    <button id="cancelSelectBtn" class="pill-btn glass" type="button">✕</button>
+    <button id="selectAllBtn" class="pill-btn glass" type="button">All</button>
+    <button id="downloadSelectedBtn" class="pill-btn active" type="button">⬇ Download (0)</button>
+  </nav>
+
+  <!-- Floating Bottom Center Liquid Glass Dock: [Camera] (Center Hub Button) [Gallery] -->
+  <nav id="bottomDock" class="bottom-dock glass-deep hidden">
+    <button id="tabCamBtn" class="pill-btn active" type="button">📷 <span id="tabCamTxt">Camera</span></button>
+    <button id="centerHubBtn" class="center-hub-btn" type="button" aria-label="Controls">⚙</button>
+    <button id="tabGalBtn" class="pill-btn" type="button" style="background:transparent; border:none;">🖼️ <span id="tabGalTxt">Gallery</span></button>
+  </nav>
+
+  <!-- Fullscreen Lightbox -->
+  <div id="lightbox" class="lightbox">
+    <div style="display:flex; justify-content:space-between; align-items:center;">
+      <div>
+        <div id="lbTitle" style="font-weight:700; font-size:16px;"></div>
+        <div id="lbSub" class="mono" style="font-size:12px; color:var(--muted);"></div>
+      </div>
+      <button id="lbCloseBtn" class="pill-btn glass" type="button">✕</button>
+    </div>
+    <img id="lbImage" alt="Film frame" />
+    <div style="display:flex; gap:10px;">
+      <button id="lbLikeBtn" class="pill-btn glass" style="flex:1;" type="button">♥ 0</button>
+      <a id="lbDownloadBtn" class="primary-btn" style="flex:1.4; display:flex; align-items:center; justify-content:center; text-decoration:none;" download="snaproll.jpg">Save Photo</a>
+    </div>
+  </div>
+
+  <script>
+    const I18N = {
+      en: {
+        sub: "35MM WEB CAMERA",
+        badge: "NO APP REQUIRED · WEB ROLL",
+        headline: "Shoot the night.\nDevelop together.",
+        desc: "Enter your nickname to load your disposable 35mm film roll right in your browser.",
+        code: "Event Code",
+        nick: "Your Nickname",
+        loadRoll: "Start Shooting",
+        flashOff: "⚡ Off",
+        flashOn: "⚡ Screen",
+        dateOn: "DATE ON",
+        dateOff: "DATE OFF",
+        flip: "↺ Flip",
+        noFilter: "Original",
+        fallbackTitle: "Tap Shutter to Snap with Your Camera",
+        fallbackBody: "Your browser will open the native camera and process your shot locally.",
+        openNative: "Open Mobile Camera",
+        camTab: "Camera",
+        galTab: "Gallery",
+        allGuests: "All Guests",
+        myRoll: "My Roll",
+        newest: "Newest",
+        mostLiked: "Most Liked",
+        selectBtn: "☑ Select",
+        refreshBtn: "↻ Refresh",
+        selectAll: "All",
+        downloadSel: (n) => `⬇ Download (${n})`,
+        downloading: (i, t) => `Downloading ${i} of ${t}…`,
+        downloadDone: (n) => `Downloaded ${n} photos!`,
+        emptyTitle: "First frames coming soon",
+        emptyBody: "Snap your first exposure to start building the shared event roll.",
+        darkroomTitle: "Developing in Darkroom",
+        darkroomBody: "All guest frames are safely queued and will unlock together when the timer hits zero.",
+        keepShooting: "Keep Shooting",
+        savePhoto: "Save Photo",
+        syncOk: "Sync",
+        queued: (n) => `${n} queued`,
+        captured: (n) => `Frame #${n} uploaded!`,
+        capturedOffline: (n) => `Frame #${n} saved locally — will sync soon`,
+        rollDone: (m) => `Your film roll is complete (${m}/${m})`,
+        enterNick: "Please enter your nickname"
+      },
+      vi: {
+        sub: "MÁY ẢNH PHIM 35MM TRỰC TUYẾN",
+        badge: "KHÔNG CẦN TẢI APP · CHỤP NGAY",
+        headline: "Chụp trọn khoảnh khắc.\nRửa ảnh cùng nhau.",
+        desc: "Nhập biệt danh để nhận cuộn phim 35mm dùng một lần ngay trên trình duyệt của bạn.",
+        code: "Mã sự kiện",
+        nick: "Biệt danh của bạn",
+        loadRoll: "Bắt đầu chụp",
+        flashOff: "⚡ Tắt",
+        flashOn: "⚡ Sáng màn",
+        dateOn: "NGÀY BẬT",
+        dateOff: "NGÀY TẮT",
+        flip: "↺ Đổi cam",
+        noFilter: "Gốc",
+        fallbackTitle: "Chạm nút chụp để mở máy ảnh",
+        fallbackBody: "Trình duyệt sẽ mở máy ảnh gốc và xử lý ảnh trực tiếp trên máy.",
+        openNative: "Mở máy ảnh điện thoại",
+        camTab: "Máy ảnh",
+        galTab: "Thư viện",
+        allGuests: "Tất cả khách",
+        myRoll: "Cuộn của tôi",
+        newest: "Mới nhất",
+        mostLiked: "Yêu thích nhất",
+        selectBtn: "☑ Chọn ảnh",
+        refreshBtn: "↻ Làm mới",
+        selectAll: "Tất cả",
+        downloadSel: (n) => `⬇ Tải về (${n})`,
+        downloading: (i, t) => `Đang tải ảnh ${i}/${t}…`,
+        downloadDone: (n) => `Đã tải xong ${n} ảnh!`,
+        emptyTitle: "Sắp có những bức ảnh đầu tiên",
+        emptyBody: "Chụp kiểu phim đầu tiên để bắt đầu lấp đầy thư viện sự kiện.",
+        darkroomTitle: "Đang rửa phim trong phòng tối",
+        darkroomBody: "Ảnh của tất cả khách mời đã được lưu an toàn và sẽ mở khoá đồng loạt khi đồng hồ về 0.",
+        keepShooting: "Chụp tiếp",
+        savePhoto: "Lưu ảnh",
+        syncOk: "Đồng bộ",
+        queued: (n) => `${n} đang chờ`,
+        captured: (n) => `Đã chụp & tải lên kiểu #${n}!`,
+        capturedOffline: (n) => `Đã lưu tạm kiểu #${n} — sẽ tự đồng bộ`,
+        rollDone: (m) => `Bạn đã chụp hết cuộn phim (${m}/${m})`,
+        enterNick: "Vui lòng nhập biệt danh của bạn"
+      }
+    };
+
+    const PRESETS = [
+      { id: "NO_FILTER", labelKey: "noFilter", css: "none" },
+      { id: "WARM_GOLD", label: "Warm Gold", css: "sepia(0.24) saturate(1.18) contrast(1.06) brightness(1.02)" },
+      { id: "CRISP_FUJI", label: "Crisp Fuji", css: "contrast(1.12) saturate(1.15) hue-rotate(-6deg)" },
+      { id: "BW_RETRO", label: "B&W Retro", css: "grayscale(1) contrast(1.25) brightness(0.98)" },
+      { id: "RUBY_NOIR", label: "Ruby Noir", css: "contrast(1.18) saturate(1.12) sepia(0.14) hue-rotate(-14deg)" }
+    ];
+
+    const params = new URLSearchParams(location.search);
+    let lang = params.get("lang") || localStorage.getItem("sr_lang") || "en";
+    if (!I18N[lang]) lang = "en";
+    if (params.get("accent")) {
+      document.documentElement.style.setProperty("--accent", params.get("accent"));
+      document.documentElement.style.setProperty("--accent-glow", params.get("accent"));
+    }
+
+    const state = {
+      eventCode: (params.get("code") || "").toUpperCase(),
+      eventTitle: "SnapRoll",
+      coverBase64: "",
+      maxShots: 27,
+      revealMode: "INSTANT",
+      revealAtEpochMs: 0,
+      nickname: "",
+      shotsTaken: 0,
+      preset: "RUBY_NOIR",
+      flash: false,
+      dateStamp: true,
+      facingMode: "environment",
+      tab: "camera",
+      filter: "all",
+      sort: "newest",
+      hubOpen: false,
+      selectMode: false,
+      selectedIds: new Set(),
+      stream: null,
+      liveVideoReady: false,
+      photos: [],
+      likedIds: new Set(JSON.parse(localStorage.getItem("sr_likes") || "[]")),
+      offlineQueue: JSON.parse(localStorage.getItem("sr_queue") || "[]"),
+      hasHostApi: false,
+      activeLightboxPhoto: null
+    };
+
+    const $ = (id) => document.getElementById(id);
+
+    function showToast(msg, duration = 2600) {
+      const t = $("toast");
+      t.textContent = msg;
+      t.classList.add("show");
+      clearTimeout(showToast._tid);
+      showToast._tid = setTimeout(() => t.classList.remove("show"), duration);
+    }
+
+    function formatFilmDate() {
+      const d = new Date();
+      const yy = String(d.getFullYear()).slice(-2);
+      const mm = String(d.getMonth() + 1).padStart(2, "0");
+      const dd = String(d.getDate()).padStart(2, "0");
+      return `${yy}'${mm}'${dd}`;
+    }
+
+    function applyTranslations() {
+      const s = I18N[lang];
+      $("langBtn").textContent = lang.toUpperCase();
+      $("headerSubtitle").textContent = state.eventCode ? `${state.eventCode} · ${s.sub}` : s.sub;
+      $("joinModeBadge").textContent = s.badge;
+      $("joinHeadline").innerText = s.headline;
+      $("joinDesc").textContent = s.desc;
+      $("lblCode").textContent = s.code;
+      $("lblNick").textContent = s.nick;
+      $("joinBtn").textContent = s.loadRoll;
+      $("flashToggleBtn").textContent = state.flash ? s.flashOn : s.flashOff;
+      $("dateToggleBtn").textContent = state.dateStamp ? s.dateOn : s.dateOff;
+      $("flipCamBtn").textContent = s.flip;
+      $("fallbackTitle").textContent = s.fallbackTitle;
+      $("fallbackBody").textContent = s.fallbackBody;
+      $("fallbackPickBtn").textContent = s.openNative;
+      $("tabCamTxt").textContent = s.camTab;
+      $("tabGalTxt").textContent = s.galTab;
+      $("filterAllBtn").textContent = s.allGuests;
+      $("filterMineBtn").textContent = s.myRoll;
+      $("sortBtn").textContent = state.sort === "newest" ? s.newest : s.mostLiked;
+      $("selectModeBtn").textContent = s.selectBtn;
+      $("refreshBtn").textContent = s.refreshBtn;
+      $("selectAllBtn").textContent = s.selectAll;
+      $("downloadSelectedBtn").textContent = s.downloadSel(state.selectedIds.size);
+      $("emptyTitle").textContent = s.emptyTitle;
+      $("emptyBody").textContent = s.emptyBody;
+      $("darkroomTitle").textContent = s.darkroomTitle;
+      $("darkroomBody").textContent = s.darkroomBody;
+      $("keepShootingBtn").textContent = s.keepShooting;
+      $("lbDownloadBtn").textContent = s.savePhoto;
+      renderPresets();
+      updateQueueBadge();
+    }
+
+    function updateShotCounter() {
+      const rem = Math.max(0, state.maxShots - state.shotsTaken);
+      $("shotBadge").textContent = `${rem}/${state.maxShots}`;
+      $("shutterBtn").disabled = rem <= 0;
+    }
+
+    function updateQueueBadge() {
+      const s = I18N[lang];
+      const n = state.offlineQueue.length;
+      $("queueBadgeBtn").textContent = n > 0 ? s.queued(n) : s.syncOk;
+    }
+
+    function setHubOpen(open) {
+      state.hubOpen = open;
+      $("centerHubTray").classList.toggle("hidden", !open);
+      $("centerHubBtn").classList.toggle("open", open);
+      $("centerHubBtn").textContent = open ? "✕" : "⚙";
+      const isCam = state.tab === "camera";
+      document.querySelectorAll(".cam-tool").forEach((el) => el.classList.toggle("hidden", !isCam));
+      document.querySelectorAll(".gal-tool").forEach((el) => el.classList.toggle("hidden", isCam));
+    }
+
+    function setSelectMode(enabled) {
+      state.selectMode = enabled;
+      if (!enabled) state.selectedIds.clear();
+      setHubOpen(false);
+      $("bottomDock").classList.toggle("hidden", enabled);
+      $("selectDownloadBar").classList.toggle("hidden", !enabled);
+      $("downloadSelectedBtn").textContent = I18N[lang].downloadSel(state.selectedIds.size);
+      renderGalleryGrid();
+    }
+
+    function renderPresets() {
+      const strip = $("lutStrip");
+      strip.innerHTML = "";
+      PRESETS.forEach((p) => {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = `pill-btn glass ${state.preset === p.id ? "active" : ""}`;
+        b.textContent = p.labelKey ? I18N[lang][p.labelKey] : p.label;
+        b.onclick = () => {
+          state.preset = p.id;
+          $("cameraVideo").style.filter = p.css;
+          renderPresets();
+        };
+        strip.appendChild(b);
+      });
+      const active = PRESETS.find((p) => p.id === state.preset);
+      if (active) $("cameraVideo").style.filter = active.css;
+    }
+
+    function playShutterSound() {
+      try {
+        if (navigator.vibrate) navigator.vibrate([20, 30, 15]);
+        const ctx = new (window.AudioContext || window.webkitAudioContext)();
+        const buf = ctx.createBuffer(1, ctx.sampleRate * 0.06, ctx.sampleRate);
+        const data = buf.getChannelData(0);
+        for (let i = 0; i < data.length; i++) {
+          data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (ctx.sampleRate * 0.014));
+        }
+        const src = ctx.createBufferSource();
+        src.buffer = buf;
+        const gain = ctx.createGain();
+        gain.gain.value = 0.25;
+        src.connect(gain).connect(ctx.destination);
+        src.start();
+      } catch (_) {}
+    }
+
+    async function fetchEventInfo() {
+      try {
+        const res = await fetch("/api/event", { cache: "no-store" });
+        if (!res.ok) return;
+        const data = await res.json();
+        state.hasHostApi = true;
+        if (data.eventCode) state.eventCode = data.eventCode;
+        if (data.title) state.eventTitle = data.title;
+        if (data.maxShotsPerGuest) state.maxShots = Number(data.maxShotsPerGuest);
+        if (data.revealMode) state.revealMode = data.revealMode;
+        if (data.revealAtEpochMs) state.revealAtEpochMs = Number(data.revealAtEpochMs);
+        if (data.coverBase64) {
+          state.coverBase64 = data.coverBase64;
+          $("eventCoverImg").src = `data:image/jpeg;base64,${data.coverBase64}`;
+          $("eventCoverWrap").classList.remove("hidden");
+        }
+        if (data.accentColor) {
+          document.documentElement.style.setProperty("--accent", data.accentColor);
+          document.documentElement.style.setProperty("--accent-glow", data.accentColor);
+        }
+        $("headerTitle").textContent = state.eventTitle || "SnapRoll";
+        $("codeInput").value = state.eventCode;
+        applyTranslations();
+      } catch (_) {
+        state.hasHostApi = false;
+      }
+    }
+
+    async function startLiveCamera() {
+      if (state.stream) {
+        state.stream.getTracks().forEach((t) => t.stop());
+        state.stream = null;
+      }
+      state.liveVideoReady = false;
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        $("cameraFallback").classList.remove("hidden");
+        return;
+      }
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: state.facingMode, width: { ideal: 1280 }, height: { ideal: 1600 } },
+          audio: false
+        });
+        state.stream = stream;
+        const v = $("cameraVideo");
+        v.srcObject = stream;
+        await v.play();
+        state.liveVideoReady = true;
+        $("cameraFallback").classList.add("hidden");
+      } catch (_) {
+        $("cameraFallback").classList.remove("hidden");
+      }
+    }
+
+    function applyFilmGrading(ctx, w, h, presetId, stampText) {
+      if (presetId !== "NO_FILTER") {
+        const img = ctx.getImageData(0, 0, w, h);
+        const d = img.data;
+        for (let i = 0; i < d.length; i += 4) {
+          let r = d[i], g = d[i + 1], b = d[i + 2];
+          if (presetId === "WARM_GOLD") {
+            r = r * 1.11 + 8; g = g * 1.03 + 3; b = b * 0.87;
+          } else if (presetId === "CRISP_FUJI") {
+            r = r * 0.96; g = g * 1.06 + 3; b = b * 1.04 + 2;
+          } else if (presetId === "BW_RETRO") {
+            const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+            const c = (lum - 128) * 1.22 + 128;
+            r = g = b = c;
+          } else if (presetId === "RUBY_NOIR") {
+            r = (r - 128) * 1.14 + 134;
+            g = (g - 128) * 1.05 + 122;
+            b = (b - 128) * 1.08 + 126;
+          }
+          const grain = (Math.random() - 0.5) * 20;
+          d[i] = Math.max(0, Math.min(255, r + grain));
+          d[i + 1] = Math.max(0, Math.min(255, g + grain));
+          d[i + 2] = Math.max(0, Math.min(255, b + grain));
+        }
+        ctx.putImageData(img, 0, 0);
+
+        const grad = ctx.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.35, w / 2, h / 2, Math.max(w, h) * 0.72);
+        grad.addColorStop(0, "rgba(0,0,0,0)");
+        grad.addColorStop(1, "rgba(0,0,0,0.48)");
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, w, h);
+      }
+
+      if (stampText) {
+        const fontSize = Math.max(16, Math.round(Math.min(w, h) * 0.044));
+        ctx.font = `700 ${fontSize}px ui-monospace, Menlo, monospace`;
+        ctx.textAlign = "right";
+        ctx.textBaseline = "bottom";
+        ctx.shadowColor = "rgba(255, 130, 0, 0.85)";
+        ctx.shadowBlur = 10;
+        ctx.fillStyle = "#FF9F1C";
+        ctx.fillText(stampText, w - fontSize * 0.8, h - fontSize * 0.7);
+        ctx.shadowBlur = 0;
+      }
+    }
+
+    function encodeDualRes(source, srcW, srcH, mirror) {
+      const canvas = $("workCanvas");
+      const maxFull = 1120;
+      const scaleFull = Math.min(1, maxFull / Math.max(srcW, srcH));
+      const fw = Math.max(240, Math.round(srcW * scaleFull));
+      const fh = Math.max(240, Math.round(srcH * scaleFull));
+      canvas.width = fw; canvas.height = fh;
+      const ctx = canvas.getContext("2d", { willReadFrequently: true });
+      ctx.save();
+      if (mirror) { ctx.translate(fw, 0); ctx.scale(-1, 1); }
+      ctx.drawImage(source, 0, 0, fw, fh);
+      ctx.restore();
+      const stampText = state.dateStamp ? formatFilmDate() : "";
+      applyFilmGrading(ctx, fw, fh, state.preset, stampText);
+
+      let q = 0.76;
+      let fullDataUrl = canvas.toDataURL("image/jpeg", q);
+      while (fullDataUrl.length > 520000 && q > 0.42) {
+        q -= 0.08;
+        fullDataUrl = canvas.toDataURL("image/jpeg", q);
+      }
+
+      const thumbCanvas = document.createElement("canvas");
+      const tScale = Math.min(1, 440 / Math.max(fw, fh));
+      const tw = Math.max(120, Math.round(fw * tScale));
+      const th = Math.max(120, Math.round(fh * tScale));
+      thumbCanvas.width = tw; thumbCanvas.height = th;
+      thumbCanvas.getContext("2d").drawImage(canvas, 0, 0, tw, th);
+      const thumbDataUrl = thumbCanvas.toDataURL("image/jpeg", 0.72);
+
+      return {
+        width: fw, height: fh, aspectRatio: fw / fh, dateStampText: stampText,
+        thumbBase64: thumbDataUrl.split(",")[1],
+        fullBase64: fullDataUrl.split(",")[1],
+        thumbDataUrl
+      };
+    }
+
+    async function handleCapturedSource(source, w, h, mirror) {
+      const s = I18N[lang];
+      if (state.shotsTaken >= state.maxShots) {
+        showToast(s.rollDone(state.maxShots));
+        return;
+      }
+      setHubOpen(false);
+      playShutterSound();
+      const flashEl = $("flashOverlay");
+      flashEl.classList.add("show");
+      setTimeout(() => flashEl.classList.remove("show"), state.flash ? 240 : 90);
+
+      const processed = encodeDualRes(source, w, h, mirror);
+      state.shotsTaken += 1;
+      localStorage.setItem(`sr_shots_${state.eventCode}`, String(state.shotsTaken));
+      updateShotCounter();
+
+      const payload = {
+        eventCode: state.eventCode,
+        guestName: state.nickname,
+        preset: state.preset,
+        dateStampText: processed.dateStampText,
+        shotNumber: state.shotsTaken,
+        aspectRatio: processed.aspectRatio,
+        width: processed.width,
+        height: processed.height,
+        thumbBase64: processed.thumbBase64,
+        fullBase64: processed.fullBase64,
+        createdAtMs: Date.now()
+      };
+
+      const ok = await uploadShotPayload(payload);
+      if (ok) {
+        showToast(s.captured(payload.shotNumber));
+      } else {
+        state.offlineQueue.push(payload);
+        persistQueue();
+        showToast(s.capturedOffline(payload.shotNumber));
+      }
+    }
+
+    function persistQueue() {
+      try {
+        localStorage.setItem("sr_queue", JSON.stringify(state.offlineQueue.slice(-12)));
+      } catch (_) {}
+      updateQueueBadge();
+    }
+
+    async function uploadShotPayload(payload) {
+      if (!state.hasHostApi) return false;
+      try {
+        const res = await fetch("/api/upload", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload)
+        });
+        return res.ok;
+      } catch (_) {
+        return false;
+      }
+    }
+
+    async function flushOfflineQueue() {
+      if (!state.hasHostApi || state.offlineQueue.length === 0) return;
+      const remaining = [];
+      for (const item of state.offlineQueue) {
+        const ok = await uploadShotPayload(item);
+        if (!ok) remaining.push(item);
+      }
+      state.offlineQueue = remaining;
+      persistQueue();
+    }
+
+    async function loadGallery() {
+      const now = Date.now();
+      const locked = state.revealMode === "SCHEDULED" && state.revealAtEpochMs > now;
+      $("darkroomCard").classList.toggle("hidden", !locked);
+      $("galleryLiveWrap").classList.toggle("hidden", locked);
+      if (locked) {
+        updateCountdown();
+        return;
+      }
+
+      let remote = [];
+      if (state.hasHostApi) {
+        try {
+          const url = `/api/gallery?filter=${state.filter}&guestName=${encodeURIComponent(state.nickname)}`;
+          const res = await fetch(url, { cache: "no-store" });
+          if (res.ok) {
+            const data = await res.json();
+            remote = data.photos || [];
+          }
+        } catch (_) {}
+      }
+
+      const localMapped = state.offlineQueue
+        .filter((q) => state.filter === "all" || q.guestName === state.nickname)
+        .map((q, idx) => ({
+          id: `local_${idx}_${q.createdAtMs}`,
+          guestName: q.guestName,
+          preset: q.preset,
+          dateStampText: q.dateStampText,
+          shotNumber: q.shotNumber,
+          thumbBase64: q.thumbBase64,
+          fullBase64: q.fullBase64,
+          likeCount: 0,
+          createdAtMs: q.createdAtMs,
+          localOnly: true
+        }));
+
+      let merged = [...localMapped, ...remote];
+      if (state.sort === "most_liked") {
+        merged.sort((a, b) => (b.likeCount || 0) - (a.likeCount || 0));
+      } else {
+        merged.sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
+      }
+      state.photos = merged;
+      renderGalleryGrid();
+    }
+
+    function renderGalleryGrid() {
+      const grid = $("galleryGrid");
+      grid.innerHTML = "";
+      $("galleryEmpty").classList.toggle("hidden", state.photos.length > 0);
+      state.photos.forEach((p) => {
+        const card = document.createElement("article");
+        const isSelected = state.selectedIds.has(p.id);
+        card.className = `photo-card glass ${isSelected ? "selected" : ""}`;
+        const liked = state.likedIds.has(p.id);
+        const checkHtml = state.selectMode
+          ? `<div class="select-check">${isSelected ? "✓" : ""}</div>`
+          : "";
+        card.innerHTML = `
+          <div class="photo-img-wrap">
+            <img src="data:image/jpeg;base64,${p.thumbBase64}" loading="lazy" alt="${escapeHtml(p.guestName)}" />
+            ${checkHtml}
+          </div>
+          <div class="photo-meta">
+            <div style="min-width:0;">
+              <div class="photo-name">${escapeHtml(p.guestName)}</div>
+              <div class="photo-sub mono">#${p.shotNumber} · ${escapeHtml(p.dateStampText || "")}</div>
+            </div>
+            <button class="heart-btn ${liked ? "liked" : ""} ${state.selectMode ? "hidden" : ""}" type="button">♥ <span>${p.likeCount || 0}</span></button>
+          </div>
+        `;
+        const imgWrap = card.querySelector(".photo-img-wrap");
+        let lastTap = 0;
+        imgWrap.onclick = () => {
+          if (state.selectMode) {
+            if (state.selectedIds.has(p.id)) state.selectedIds.delete(p.id);
+            else state.selectedIds.add(p.id);
+            $("downloadSelectedBtn").textContent = I18N[lang].downloadSel(state.selectedIds.size);
+            renderGalleryGrid();
+            return;
+          }
+          const now = Date.now();
+          if (now - lastTap < 280) {
+            toggleLike(p, card.querySelector(".heart-btn"));
+          } else {
+            openLightbox(p);
+          }
+          lastTap = now;
+        };
+        card.querySelector(".heart-btn").onclick = (e) => {
+          e.stopPropagation();
+          toggleLike(p, e.currentTarget);
+        };
+        grid.appendChild(card);
+      });
+    }
+
+    async function downloadSelectedPhotos() {
+      const chosen = state.photos.filter((p) => state.selectedIds.has(p.id));
+      if (chosen.length === 0) return;
+      const s = I18N[lang];
+      for (let i = 0; i < chosen.length; i++) {
+        const photo = chosen[i];
+        showToast(s.downloading(i + 1, chosen.length), 4000);
+        let b64 = photo.fullBase64 || photo.thumbBase64;
+        if (!photo.localOnly && !photo.fullBase64 && state.hasHostApi) {
+          try {
+            const res = await fetch(`/api/photo?id=${encodeURIComponent(photo.id)}`);
+            if (res.ok) {
+              const data = await res.json();
+              if (data.fullBase64) b64 = data.fullBase64;
+            }
+          } catch (_) {}
+        }
+        const a = document.createElement("a");
+        a.href = `data:image/jpeg;base64,${b64}`;
+        a.download = `SnapRoll_${state.eventCode}_${photo.shotNumber}_${i + 1}.jpg`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        await new Promise((r) => setTimeout(r, 260));
+      }
+      showToast(s.downloadDone(chosen.length));
+      setSelectMode(false);
+    }
+
+    async function toggleLike(photo, btnEl) {
+      if (photo.localOnly) return;
+      const liked = !state.likedIds.has(photo.id);
+      if (liked) state.likedIds.add(photo.id); else state.likedIds.delete(photo.id);
+      localStorage.setItem("sr_likes", JSON.stringify([...state.likedIds]));
+      photo.likeCount = Math.max(0, (photo.likeCount || 0) + (liked ? 1 : -1));
+      if (btnEl) {
+        btnEl.classList.toggle("liked", liked);
+        btnEl.querySelector("span").textContent = photo.likeCount;
+      }
+      if (state.hasHostApi) {
+        try {
+          await fetch("/api/like", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ photoId: photo.id, shouldLike: liked })
+          });
+        } catch (_) {}
+      }
+    }
+
+    async function openLightbox(photo) {
+      state.activeLightboxPhoto = photo;
+      $("lbTitle").textContent = `${photo.guestName} · #${photo.shotNumber}`;
+      $("lbSub").textContent = `${photo.preset} · ${photo.dateStampText || ""}`;
+      const thumbUrl = `data:image/jpeg;base64,${photo.fullBase64 || photo.thumbBase64}`;
+      $("lbImage").src = thumbUrl;
+      $("lbDownloadBtn").href = thumbUrl;
+      $("lbDownloadBtn").download = `SnapRoll_${state.eventCode}_${photo.shotNumber}.jpg`;
+      $("lbLikeBtn").textContent = `♥ ${photo.likeCount || 0}`;
+      $("lightbox").classList.add("open");
+
+      if (!photo.localOnly && !photo.fullBase64 && state.hasHostApi) {
+        try {
+          const res = await fetch(`/api/photo?id=${encodeURIComponent(photo.id)}`);
+          if (res.ok) {
+            const data = await res.json();
+            if (data.fullBase64) {
+              const fullUrl = `data:image/jpeg;base64,${data.fullBase64}`;
+              $("lbImage").src = fullUrl;
+              $("lbDownloadBtn").href = fullUrl;
+            }
+          }
+        } catch (_) {}
+      }
+    }
+
+    function updateCountdown() {
+      const rem = Math.max(0, state.revealAtEpochMs - Date.now());
+      const hrs = String(Math.floor(rem / 3600000)).padStart(2, "0");
+      const mins = String(Math.floor((rem % 3600000) / 60000)).padStart(2, "0");
+      const secs = String(Math.floor((rem % 60000) / 1000)).padStart(2, "0");
+      $("countdownClock").textContent = `${hrs}:${mins}:${secs}`;
+    }
+
+    function escapeHtml(str) {
+      return String(str || "").replace(/[&<>"']/g, (m) => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[m]));
+    }
+
+    function enterCameraExperience() {
+      $("joinSection").classList.add("hidden");
+      $("bottomDock").classList.remove("hidden");
+      $("shotBadge").classList.remove("hidden");
+      switchTab("camera");
+      updateShotCounter();
+      startLiveCamera();
+      flushOfflineQueue();
+    }
+
+    function switchTab(tab) {
+      state.tab = tab;
+      setHubOpen(false);
+      if (state.selectMode) setSelectMode(false);
+      const isCam = tab === "camera";
+      $("cameraSection").classList.toggle("hidden", !isCam);
+      $("gallerySection").classList.toggle("hidden", isCam);
+      $("tabCamBtn").classList.toggle("active", isCam);
+      $("tabGalBtn").classList.toggle("active", !isCam);
+      $("tabCamBtn").style.background = isCam ? "" : "transparent";
+      $("tabGalBtn").style.background = !isCam ? "" : "transparent";
+      if (!isCam) loadGallery();
+    }
+
+    $("langBtn").onclick = () => {
+      lang = lang === "en" ? "vi" : "en";
+      localStorage.setItem("sr_lang", lang);
+      applyTranslations();
+    };
+
+    $("joinBtn").onclick = () => {
+      const code = $("codeInput").value.trim().toUpperCase();
+      const nick = $("nickInput").value.trim();
+      if (!nick) { showToast(I18N[lang].enterNick); return; }
+      state.eventCode = code || state.eventCode || "SNAP27";
+      state.nickname = nick.slice(0, 30);
+      localStorage.setItem(`sr_nick_${state.eventCode}`, state.nickname);
+      state.shotsTaken = Number(localStorage.getItem(`sr_shots_${state.eventCode}`) || "0");
+      applyTranslations();
+      enterCameraExperience();
+    };
+
+    $("centerHubBtn").onclick = () => setHubOpen(!state.hubOpen);
+    $("flashToggleBtn").onclick = () => { state.flash = !state.flash; applyTranslations(); };
+    $("dateToggleBtn").onclick = () => {
+      state.dateStamp = !state.dateStamp;
+      $("vfDateStamp").classList.toggle("hidden", !state.dateStamp);
+      applyTranslations();
+    };
+    $("flipCamBtn").onclick = () => {
+      state.facingMode = state.facingMode === "environment" ? "user" : "environment";
+      startLiveCamera();
+    };
+
+    $("shutterBtn").onclick = () => {
+      if (state.liveVideoReady) {
+        const v = $("cameraVideo");
+        handleCapturedSource(v, v.videoWidth || 960, v.videoHeight || 1280, state.facingMode === "user");
+      } else {
+        $("nativeCaptureInput").click();
+      }
+    };
+
+    $("fallbackPickBtn").onclick = () => $("nativeCaptureInput").click();
+    $("nativeCaptureInput").onchange = (e) => {
+      const file = e.target.files && e.target.files[0];
+      if (!file) return;
+      const img = new Image();
+      img.onload = () => {
+        handleCapturedSource(img, img.naturalWidth, img.naturalHeight, false);
+        URL.revokeObjectURL(img.src);
+      };
+      img.src = URL.createObjectURL(file);
+      e.target.value = "";
+    };
+
+    $("tabCamBtn").onclick = () => switchTab("camera");
+    $("tabGalBtn").onclick = () => switchTab("gallery");
+    $("keepShootingBtn").onclick = () => switchTab("camera");
+    $("queueBadgeBtn").onclick = () => { flushOfflineQueue(); setHubOpen(false); };
+
+    $("filterAllBtn").onclick = () => {
+      state.filter = "all";
+      $("filterAllBtn").classList.add("active");
+      $("filterMineBtn").classList.remove("active");
+      loadGallery();
+    };
+    $("filterMineBtn").onclick = () => {
+      state.filter = "mine";
+      $("filterMineBtn").classList.add("active");
+      $("filterAllBtn").classList.remove("active");
+      loadGallery();
+    };
+    $("sortBtn").onclick = () => {
+      state.sort = state.sort === "newest" ? "most_liked" : "newest";
+      applyTranslations();
+      loadGallery();
+    };
+    $("selectModeBtn").onclick = () => setSelectMode(true);
+    $("cancelSelectBtn").onclick = () => setSelectMode(false);
+    $("selectAllBtn").onclick = () => {
+      state.photos.forEach((p) => state.selectedIds.add(p.id));
+      $("downloadSelectedBtn").textContent = I18N[lang].downloadSel(state.selectedIds.size);
+      renderGalleryGrid();
+    };
+    $("downloadSelectedBtn").onclick = () => downloadSelectedPhotos();
+    $("refreshBtn").onclick = () => { setHubOpen(false); loadGallery(); };
+    $("lbCloseBtn").onclick = () => $("lightbox").classList.remove("open");
+    $("lbLikeBtn").onclick = () => {
+      if (state.activeLightboxPhoto) {
+        toggleLike(state.activeLightboxPhoto, null);
+        $("lbLikeBtn").textContent = `♥ ${state.activeLightboxPhoto.likeCount || 0}`;
+      }
+    };
+
+    window.addEventListener("online", flushOfflineQueue);
+    setInterval(() => {
+      if (state.tab === "gallery" && state.revealMode === "SCHEDULED" && state.revealAtEpochMs > Date.now()) {
+        updateCountdown();
+      }
+    }, 1000);
+
+    (async function init() {
+      $("vfDateStamp").textContent = formatFilmDate();
+      renderPresets();
+      applyTranslations();
+      await fetchEventInfo();
+      $("codeInput").value = state.eventCode;
+      const savedNick = state.eventCode ? localStorage.getItem(`sr_nick_${state.eventCode}`) : "";
+      if (savedNick) {
+        $("nickInput").value = savedNick;
+        state.nickname = savedNick;
+        state.shotsTaken = Number(localStorage.getItem(`sr_shots_${state.eventCode}`) || "0");
+        if (!state.coverBase64) {
+          enterCameraExperience();
+        }
+      }
+    })();
+  </script>
+</body>
+</html>

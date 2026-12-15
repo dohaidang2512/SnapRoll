@@ -1,0 +1,388 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Hardened Global Primitives ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidEventCode(code) {
+      return code is string && code.size() >= 4 && code.size() <= 12 && code.matches('^[A-Z0-9]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isGuestOfEvent(eventCode) {
+      return exists(/databases/$(database)/documents/events/$(eventCode)/guests/$(request.auth.uid));
+    }
+
+    // --- Standalone Entity Validation Blueprints ---
+    function isValidEvent(data) {
+      return data.eventCode is string && isValidEventCode(data.eventCode) &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 60 &&
+             data.hostUid is string && data.hostUid.size() >= 1 && data.hostUid.size() <= 128 &&
+             data.hostName is string && data.hostName.size() >= 1 && data.hostName.size() <= 40 &&
+             data.hostPinHash is string && data.hostPinHash.size() <= 64 &&
+             data.maxShotsPerGuest is int && data.maxShotsPerGuest >= 1 && data.maxShotsPerGuest <= 100 &&
+             data.revealMode in ['INSTANT', 'SCHEDULED'] &&
+             data.revealAtEpochMs is int && data.revealAtEpochMs >= 0 &&
+             data.totalPhotosCount is int && data.totalPhotosCount >= 0 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time &&
+             (!('coverBase64' in data) || (data.coverBase64 is string && data.coverBase64.size() <= 160000));
+    }
+
+    function isValidJoinedEvent(data) {
+      return data.eventCode is string && isValidEventCode(data.eventCode) &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 60 &&
+             data.nickname is string && data.nickname.size() >= 1 && data.nickname.size() <= 30 &&
+             data.role in ['HOST', 'GUEST'] &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time &&
+             (!('coverBase64' in data) || (data.coverBase64 is string && data.coverBase64.size() <= 160000));
+    }
+
+    function isValidGuestRoll(data) {
+      return data.guestUid is string && data.guestUid.size() >= 1 && data.guestUid.size() <= 128 &&
+             data.eventCode is string && isValidEventCode(data.eventCode) &&
+             data.hostUid is string && data.hostUid.size() >= 1 && data.hostUid.size() <= 128 &&
+             data.nickname is string && data.nickname.size() >= 1 && data.nickname.size() <= 30 &&
+             data.shotsTaken is int && data.shotsTaken >= 0 && data.shotsTaken <= data.maxShots &&
+             data.maxShots is int && data.maxShots >= 1 && data.maxShots <= 100 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidEventPhoto(data) {
+      return data.eventCode is string && isValidEventCode(data.eventCode) &&
+             data.feedKey is string && data.feedKey.size() >= 5 && data.feedKey.size() <= 24 &&
+             data.guestUid is string && data.guestUid.size() >= 1 && data.guestUid.size() <= 128 &&
+             data.hostUid is string && data.hostUid.size() >= 1 && data.hostUid.size() <= 128 &&
+             data.guestName is string && data.guestName.size() >= 1 && data.guestName.size() <= 30 &&
+             data.preset in ['NO_FILTER', 'WARM_GOLD', 'CRISP_FUJI', 'BW_RETRO', 'RUBY_NOIR'] &&
+             data.dateStampText is string && data.dateStampText.size() <= 16 &&
+             data.shotNumber is int && data.shotNumber >= 1 && data.shotNumber <= 100 &&
+             data.aspectRatio is number && data.aspectRatio >= 0.4 && data.aspectRatio <= 2.5 &&
+             data.thumbBase64 is string && data.thumbBase64.size() >= 10 && data.thumbBase64.size() <= 160000 &&
+             data.likeCount is int && data.likeCount >= 0 &&
+             data.hiddenByHost is bool &&
+             ((data.hiddenByHost == false && data.feedKey == data.eventCode + '_VISIBLE') ||
+              (data.hiddenByHost == true && data.feedKey == data.eventCode + '_HIDDEN')) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidPhotoPayload(data) {
+      return data.eventCode is string && isValidEventCode(data.eventCode) &&
+             data.guestUid is string && data.guestUid.size() >= 1 && data.guestUid.size() <= 128 &&
+             data.hostUid is string && data.hostUid.size() >= 1 && data.hostUid.size() <= 128 &&
+             data.fullBase64 is string && data.fullBase64.size() >= 10 && data.fullBase64.size() <= 850000 &&
+             data.width is int && data.width >= 64 && data.width <= 4096 &&
+             data.height is int && data.height >= 64 && data.height <= 4096 &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidPhotoLike(data) {
+      return data.guestUid is string && data.guestUid == request.auth.uid &&
+             data.eventCode is string && isValidEventCode(data.eventCode) &&
+             data.photoId is string && isValidId(data.photoId) &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidUserEventLike(data) {
+      return data.eventCode is string && isValidEventCode(data.eventCode) &&
+             data.photoId is string && isValidId(data.photoId) &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    // --- 1. Events Collection ---
+    match /events/{eventCode} {
+      // Capability access: guests look up a specific event by code; listing all events is forbidden.
+      allow get: if isSignedIn() && isValidEventCode(eventCode);
+      allow list: if false;
+
+      allow create: if isSignedIn() &&
+                       isValidEventCode(eventCode) &&
+                       incoming().keys().hasAll([
+                         'eventCode', 'title', 'hostUid', 'hostName', 'hostPinHash',
+                         'maxShotsPerGuest', 'revealMode', 'revealAtEpochMs',
+                         'totalPhotosCount', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'eventCode', 'title', 'hostUid', 'hostName', 'hostPinHash',
+                         'maxShotsPerGuest', 'revealMode', 'revealAtEpochMs',
+                         'totalPhotosCount', 'coverBase64', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().eventCode == eventCode &&
+                       incoming().hostUid == request.auth.uid &&
+                       incoming().totalPhotosCount == 0 &&
+                       isValidEvent(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidEventCode(eventCode) &&
+                       isValidEvent(incoming()) &&
+                       incoming().eventCode == existing().eventCode &&
+                       incoming().hostUid == existing().hostUid &&
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         // Action: Host configuration, cover photo & reveal toggle
+                         (existing().hostUid == request.auth.uid &&
+                          incoming().diff(existing()).affectedKeys().hasOnly([
+                            'title', 'maxShotsPerGuest', 'revealMode', 'revealAtEpochMs', 'hostPinHash', 'coverBase64', 'updatedAt'
+                          ])) ||
+                         // Action: Atomic frame counter increment by joined guest uploading a shot
+                         (incoming().diff(existing()).affectedKeys().hasOnly(['totalPhotosCount', 'updatedAt']) &&
+                          incoming().totalPhotosCount == existing().totalPhotosCount + 1 &&
+                          isGuestOfEvent(eventCode))
+                       );
+
+      allow delete: if isSignedIn() && isValidEventCode(eventCode) && existing().hostUid == request.auth.uid;
+
+      // --- 2. Event Guests Subcollection ---
+      match /guests/{guestUid} {
+        allow get: if isSignedIn() &&
+                      isValidEventCode(eventCode) &&
+                      isValidId(guestUid) &&
+                      (request.auth.uid == guestUid ||
+                       (resource != null && existing().hostUid == request.auth.uid));
+
+        // Host can list guests for event metrics (must filter by hostUid == request.auth.uid)
+        allow list: if isSignedIn() && resource.data.hostUid == request.auth.uid;
+
+        allow create: if isSignedIn() &&
+                         isValidEventCode(eventCode) &&
+                         isValidId(guestUid) &&
+                         request.auth.uid == guestUid &&
+                         incoming().keys().hasAll([
+                           'guestUid', 'eventCode', 'hostUid', 'nickname',
+                           'shotsTaken', 'maxShots', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'guestUid', 'eventCode', 'hostUid', 'nickname',
+                           'shotsTaken', 'maxShots', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().guestUid == request.auth.uid &&
+                         incoming().eventCode == eventCode &&
+                         incoming().shotsTaken == 0 &&
+                         isValidGuestRoll(incoming()) &&
+                         exists(/databases/$(database)/documents/events/$(eventCode)) &&
+                         incoming().hostUid == get(/databases/$(database)/documents/events/$(eventCode)).data.hostUid;
+
+        allow update: if isSignedIn() &&
+                         isValidEventCode(eventCode) &&
+                         isValidId(guestUid) &&
+                         isValidGuestRoll(incoming()) &&
+                         request.auth.uid == guestUid &&
+                         incoming().guestUid == existing().guestUid &&
+                         incoming().eventCode == existing().eventCode &&
+                         incoming().hostUid == existing().hostUid &&
+                         incoming().createdAt == existing().createdAt &&
+                         (
+                           // Action: Advance film roll shot counter
+                           (incoming().diff(existing()).affectedKeys().hasOnly(['shotsTaken', 'updatedAt']) &&
+                            incoming().shotsTaken >= existing().shotsTaken &&
+                            incoming().shotsTaken <= existing().maxShots) ||
+                           // Action: Update display nickname
+                           (incoming().diff(existing()).affectedKeys().hasOnly(['nickname', 'updatedAt']))
+                         );
+
+        allow delete: if false;
+      }
+
+      // --- 3. Event Photos (Shared Feed Metadata & 480px Thumbnail) ---
+      match /photos/{photoId} {
+        allow get: if isSignedIn() &&
+                      isValidEventCode(eventCode) &&
+                      isValidId(photoId) &&
+                      ((resource == null && isGuestOfEvent(eventCode)) ||
+                       (resource != null && (existing().guestUid == request.auth.uid ||
+                                             existing().hostUid == request.auth.uid ||
+                                             (existing().hiddenByHost == false && isGuestOfEvent(eventCode)))));
+
+        // Scoped single-field index list queries:
+        // - All Guests: whereEqualTo("feedKey", "${eventCode}_VISIBLE")
+        // - My Roll: whereEqualTo("guestUid", uid)
+        // - Host Moderation: whereEqualTo("hostUid", uid)
+        allow list: if isSignedIn() &&
+                       (resource.data.guestUid == request.auth.uid ||
+                        resource.data.hostUid == request.auth.uid ||
+                        resource.data.feedKey == eventCode + '_VISIBLE');
+
+        allow create: if isSignedIn() &&
+                         isValidEventCode(eventCode) &&
+                         isValidId(photoId) &&
+                         incoming().keys().hasAll([
+                           'eventCode', 'feedKey', 'guestUid', 'hostUid', 'guestName',
+                           'preset', 'dateStampText', 'shotNumber', 'aspectRatio',
+                           'thumbBase64', 'likeCount', 'hiddenByHost', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'eventCode', 'feedKey', 'guestUid', 'hostUid', 'guestName',
+                           'preset', 'dateStampText', 'shotNumber', 'aspectRatio',
+                           'thumbBase64', 'likeCount', 'hiddenByHost', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().eventCode == eventCode &&
+                         incoming().guestUid == request.auth.uid &&
+                         incoming().likeCount == 0 &&
+                         incoming().hiddenByHost == false &&
+                         isValidEventPhoto(incoming()) &&
+                         isGuestOfEvent(eventCode) &&
+                         incoming().hostUid == get(/databases/$(database)/documents/events/$(eventCode)).data.hostUid;
+
+        allow update: if isSignedIn() &&
+                         isValidEventCode(eventCode) &&
+                         isValidId(photoId) &&
+                         isValidEventPhoto(incoming()) &&
+                         incoming().eventCode == existing().eventCode &&
+                         incoming().guestUid == existing().guestUid &&
+                         incoming().hostUid == existing().hostUid &&
+                         incoming().createdAt == existing().createdAt &&
+                         (
+                           // Action: Host Moderation (hide/restore photo)
+                           (existing().hostUid == request.auth.uid &&
+                            incoming().diff(existing()).affectedKeys().hasOnly(['hiddenByHost', 'feedKey', 'updatedAt'])) ||
+                           // Action: Atomic Like Increment (requires sibling like doc in same batch)
+                           (incoming().diff(existing()).affectedKeys().hasOnly(['likeCount', 'updatedAt']) &&
+                            incoming().likeCount == existing().likeCount + 1 &&
+                            existsAfter(/databases/$(database)/documents/events/$(eventCode)/photos/$(photoId)/likes/$(request.auth.uid))) ||
+                           // Action: Atomic Like Decrement (requires sibling like doc removed in same batch)
+                           (incoming().diff(existing()).affectedKeys().hasOnly(['likeCount', 'updatedAt']) &&
+                            incoming().likeCount == existing().likeCount - 1 &&
+                            !existsAfter(/databases/$(database)/documents/events/$(eventCode)/photos/$(photoId)/likes/$(request.auth.uid)))
+                         );
+
+        allow delete: if isSignedIn() &&
+                         isValidEventCode(eventCode) &&
+                         isValidId(photoId) &&
+                         (existing().guestUid == request.auth.uid || existing().hostUid == request.auth.uid);
+
+        // --- 4. Photo Likes Subcollection ---
+        match /likes/{guestUid} {
+          allow get: if isSignedIn() &&
+                        isValidEventCode(eventCode) &&
+                        isValidId(photoId) &&
+                        isValidId(guestUid) &&
+                        request.auth.uid == guestUid;
+          allow list: if false;
+
+          allow create: if isSignedIn() &&
+                           isValidEventCode(eventCode) &&
+                           isValidId(photoId) &&
+                           isValidId(guestUid) &&
+                           request.auth.uid == guestUid &&
+                           incoming().keys().hasAll(['guestUid', 'eventCode', 'photoId', 'createdAt']) &&
+                           incoming().keys().hasOnly(['guestUid', 'eventCode', 'photoId', 'createdAt']) &&
+                           incoming().eventCode == eventCode &&
+                           incoming().photoId == photoId &&
+                           isValidPhotoLike(incoming()) &&
+                           exists(/databases/$(database)/documents/events/$(eventCode)/photos/$(photoId));
+
+          allow update: if false;
+
+          allow delete: if isSignedIn() &&
+                           isValidEventCode(eventCode) &&
+                           isValidId(photoId) &&
+                           isValidId(guestUid) &&
+                           request.auth.uid == guestUid;
+        }
+      }
+
+      // --- 5. On-Demand Full-Res Photo Payloads ---
+      match /photoPayloads/{photoId} {
+        allow get: if isSignedIn() &&
+                      isValidEventCode(eventCode) &&
+                      isValidId(photoId) &&
+                      ((resource == null && isGuestOfEvent(eventCode)) ||
+                       (resource != null && (existing().guestUid == request.auth.uid ||
+                                             existing().hostUid == request.auth.uid ||
+                                             isGuestOfEvent(eventCode))));
+
+        // Listing full-resolution payloads is forbidden to protect bandwidth
+        allow list: if false;
+
+        allow create: if isSignedIn() &&
+                         isValidEventCode(eventCode) &&
+                         isValidId(photoId) &&
+                         incoming().keys().hasAll([
+                           'eventCode', 'guestUid', 'hostUid', 'fullBase64', 'width', 'height', 'createdAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'eventCode', 'guestUid', 'hostUid', 'fullBase64', 'width', 'height', 'createdAt'
+                         ]) &&
+                         incoming().eventCode == eventCode &&
+                         incoming().guestUid == request.auth.uid &&
+                         isValidPhotoPayload(incoming()) &&
+                         isGuestOfEvent(eventCode) &&
+                         incoming().hostUid == get(/databases/$(database)/documents/events/$(eventCode)).data.hostUid;
+
+        allow update: if false;
+
+        allow delete: if isSignedIn() &&
+                         isValidEventCode(eventCode) &&
+                         isValidId(photoId) &&
+                         (existing().guestUid == request.auth.uid || existing().hostUid == request.auth.uid);
+      }
+    }
+
+    // --- 6. User-Scoped Collections (Joined Events & Liked Photos Index) ---
+    match /users/{userId}/joinedEvents/{eventCode} {
+      allow get: if isSignedIn() && isValidId(userId) && isValidEventCode(eventCode) && request.auth.uid == userId;
+      allow list: if isSignedIn() && request.auth.uid == userId;
+
+      allow create: if isSignedIn() &&
+                       isValidId(userId) &&
+                       isValidEventCode(eventCode) &&
+                       request.auth.uid == userId &&
+                       incoming().keys().hasAll(['eventCode', 'title', 'nickname', 'role', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['eventCode', 'title', 'nickname', 'role', 'coverBase64', 'createdAt', 'updatedAt']) &&
+                       incoming().eventCode == eventCode &&
+                       isValidJoinedEvent(incoming()) &&
+                       exists(/databases/$(database)/documents/events/$(eventCode));
+
+      allow update: if isSignedIn() &&
+                       isValidId(userId) &&
+                       isValidEventCode(eventCode) &&
+                       request.auth.uid == userId &&
+                       isValidJoinedEvent(incoming()) &&
+                       incoming().eventCode == existing().eventCode &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['title', 'nickname', 'role', 'coverBase64', 'updatedAt']);
+
+      allow delete: if isSignedIn() && isValidId(userId) && isValidEventCode(eventCode) && request.auth.uid == userId;
+    }
+
+    match /users/{userId}/eventLikes/{photoId} {
+      allow get: if isSignedIn() && isValidId(userId) && isValidId(photoId) && request.auth.uid == userId;
+      allow list: if isSignedIn() && request.auth.uid == userId;
+
+      allow create: if isSignedIn() &&
+                       isValidId(userId) &&
+                       isValidId(photoId) &&
+                       request.auth.uid == userId &&
+                       incoming().keys().hasAll(['eventCode', 'photoId', 'createdAt']) &&
+                       incoming().keys().hasOnly(['eventCode', 'photoId', 'createdAt']) &&
+                       incoming().photoId == photoId &&
+                       isValidUserEventLike(incoming());
+
+      allow update: if false;
+
+      allow delete: if isSignedIn() && isValidId(userId) && isValidId(photoId) && request.auth.uid == userId;
+    }
+  }
+}

@@ -1,0 +1,1168 @@
+package com.example.viewmodel
+
+import android.content.Context
+import android.net.Uri
+import android.util.Base64
+import android.util.Log
+import androidx.camera.core.CameraSelector
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.data.local.PendingShotDao
+import com.example.data.local.PendingShotEntity
+import com.example.data.local.ShotUploadStatus
+import com.example.data.model.EventDoc
+import com.example.data.model.EventPhotoDoc
+import com.example.data.model.FilmPreset
+import com.example.data.model.FlashMode
+import com.example.data.model.GalleryFilter
+import com.example.data.model.GalleryPhotoItem
+import com.example.data.model.GallerySort
+import com.example.data.model.GuestRollDoc
+import com.example.data.model.JoinedEventRef
+import com.example.data.model.RevealMode
+import com.example.data.model.UiState
+import com.example.data.remote.SnapRollRepository
+import com.example.data.sync.UploadQueueManager
+import com.example.media.ExportManager
+import com.example.media.ExportProgress
+import com.example.media.FilmProcessor
+import com.example.web.GuestWebServer
+import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FirebaseFirestoreException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+
+enum class ActiveTab {
+    CAMERA,
+    GALLERY
+}
+
+data class CameraControlsState(
+    val preset: FilmPreset = FilmPreset.RUBY_NOIR,
+    val flashMode: FlashMode = FlashMode.OFF,
+    val dateStampEnabled: Boolean = true,
+    val shutterSoundEnabled: Boolean = true,
+    val lensFacing: Int = CameraSelector.LENS_FACING_BACK,
+    val isCapturing: Boolean = false,
+    val lastCapturedThumbPath: String? = null
+)
+
+data class GalleryUiState(
+    val filter: GalleryFilter = GalleryFilter.ALL_GUESTS,
+    val sort: GallerySort = GallerySort.NEWEST,
+    val remotePhotos: List<EventPhotoDoc> = emptyList(),
+    val isLoadingFirstPage: Boolean = false,
+    val isLoadingMore: Boolean = false,
+    val hasMore: Boolean = false,
+    val errorMessage: String? = null
+)
+
+data class LightboxState(
+    val item: GalleryPhotoItem? = null,
+    val fullImageBytes: ByteArray? = null,
+    val isLoadingFullRes: Boolean = false,
+    val errorMessage: String? = null,
+    val isSavingToGallery: Boolean = false
+)
+
+data class HostConsoleState(
+    val isOpen: Boolean = false,
+    val isPinUnlocked: Boolean = false,
+    val moderationPhotos: List<EventPhotoDoc> = emptyList(),
+    val isLoadingModeration: Boolean = false,
+    val guestCount: Int = 0,
+    val exportProgress: ExportProgress? = null,
+    val statusMessage: String? = null
+)
+
+class SnapRollViewModel(
+    private val appContext: Context,
+    private val repository: SnapRollRepository,
+    private val pendingShotDao: PendingShotDao,
+    val currentUserId: String,
+    val currentUserDisplayName: String
+) : ViewModel() {
+
+    private val uploadQueueManager = UploadQueueManager(
+        context = appContext,
+        dao = pendingShotDao,
+        repository = repository,
+        userId = currentUserId,
+        scope = viewModelScope
+    )
+
+    @Volatile
+    private var currentAccentHex: String = "#E11D48"
+
+    private val guestWebServer = GuestWebServer(
+        appContext = appContext,
+        repository = repository,
+        activeEventProvider = { _activeEvent.value },
+        accentHexProvider = { currentAccentHex },
+        onWebPhotoUploaded = {
+            viewModelScope.launch {
+                refreshGallery()
+            }
+        }
+    )
+
+    val webServerUrl: StateFlow<String?> = guestWebServer.baseUrl
+
+    private val _publicWebBaseUrl = MutableStateFlow(
+        appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_PUBLIC_WEB_URL, DEFAULT_PUBLIC_WEB_URL)
+            ?.ifBlank { DEFAULT_PUBLIC_WEB_URL }
+            ?: DEFAULT_PUBLIC_WEB_URL
+    )
+    val publicWebBaseUrl: StateFlow<String> = _publicWebBaseUrl.asStateFlow()
+
+    // Joined/Hosted Events stream with two-tier Flow error unwrapping
+    val joinedEventsState: StateFlow<UiState<List<JoinedEventRef>>> =
+        repository.observeJoinedEvents(currentUserId)
+            .map<List<JoinedEventRef>, UiState<List<JoinedEventRef>>> { UiState.Success(it) }
+            .catch { error ->
+                val firestoreError = generateSequence(error) { it.cause }
+                    .filterIsInstance<FirebaseFirestoreException>()
+                    .firstOrNull()
+                if (firestoreError == null && error is CancellationException) throw error
+                val rootError = firestoreError ?: error
+                Log.w(TAG, "Error observing joined events", rootError)
+                emit(UiState.Error(rootError.message ?: "Failed to load your event rolls"))
+            }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(5_000L),
+                initialValue = UiState.Loading
+            )
+
+    val likedPhotoIds: StateFlow<Set<String>> =
+        repository.observeUserLikes(currentUserId)
+            .catch { error ->
+                val firestoreError = generateSequence(error) { it.cause }
+                    .filterIsInstance<FirebaseFirestoreException>()
+                    .firstOrNull()
+                if (firestoreError == null && error is CancellationException) throw error
+                emit(emptySet())
+            }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(5_000L),
+                initialValue = emptySet()
+            )
+
+    val unsyncedShots: StateFlow<List<PendingShotEntity>> =
+        pendingShotDao.observeUnsyncedForUser(currentUserId)
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(5_000L),
+                initialValue = emptyList()
+            )
+
+    val isOnline: StateFlow<Boolean> = uploadQueueManager.isOnline
+    val isSyncingQueue: StateFlow<Boolean> = uploadQueueManager.isSyncing
+
+    private val _activeEventCode = MutableStateFlow<String?>(null)
+    val activeEventCode: StateFlow<String?> = _activeEventCode.asStateFlow()
+
+    private val _activeEvent = MutableStateFlow<EventDoc?>(null)
+    val activeEvent: StateFlow<EventDoc?> = _activeEvent.asStateFlow()
+
+    private val _guestRoll = MutableStateFlow<GuestRollDoc?>(null)
+    val guestRoll: StateFlow<GuestRollDoc?> = _guestRoll.asStateFlow()
+
+    private val _eventLocalShots = MutableStateFlow<List<PendingShotEntity>>(emptyList())
+    val eventLocalShots: StateFlow<List<PendingShotEntity>> = _eventLocalShots.asStateFlow()
+
+    private val _activeTab = MutableStateFlow(ActiveTab.CAMERA)
+    val activeTab: StateFlow<ActiveTab> = _activeTab.asStateFlow()
+
+    private val _cameraControls = MutableStateFlow(CameraControlsState())
+    val cameraControls: StateFlow<CameraControlsState> = _cameraControls.asStateFlow()
+
+    private val _galleryState = MutableStateFlow(GalleryUiState())
+    val galleryState: StateFlow<GalleryUiState> = _galleryState.asStateFlow()
+
+    private val _lightboxState = MutableStateFlow(LightboxState())
+    val lightboxState: StateFlow<LightboxState> = _lightboxState.asStateFlow()
+
+    private val _hostConsoleState = MutableStateFlow(HostConsoleState())
+    val hostConsoleState: StateFlow<HostConsoleState> = _hostConsoleState.asStateFlow()
+
+    private val _hubBusy = MutableStateFlow(false)
+    val hubBusy: StateFlow<Boolean> = _hubBusy.asStateFlow()
+
+    private val _snackbarMessage = MutableStateFlow<String?>(null)
+    val snackbarMessage: StateFlow<String?> = _snackbarMessage.asStateFlow()
+
+    private val _showEventCoverIntro = MutableStateFlow(false)
+    val showEventCoverIntro: StateFlow<Boolean> = _showEventCoverIntro.asStateFlow()
+
+    private val _isSelectionMode = MutableStateFlow(false)
+    val isSelectionMode: StateFlow<Boolean> = _isSelectionMode.asStateFlow()
+
+    private val _selectedPhotoIds = MutableStateFlow<Set<String>>(emptySet())
+    val selectedPhotoIds: StateFlow<Set<String>> = _selectedPhotoIds.asStateFlow()
+
+    private val _downloadProgress = MutableStateFlow<ExportProgress?>(null)
+    val downloadProgress: StateFlow<ExportProgress?> = _downloadProgress.asStateFlow()
+
+    private var shownCoverIntroForEventCode: String? = null
+
+    // Optimistic like deltas so rapid taps feel instantaneous before debounced batch commit
+    private val _optimisticLikes = MutableStateFlow<Map<String, Boolean>>(emptyMap())
+    private val likeDebounceJobs = mutableMapOf<String, Job>()
+
+    private var eventObserverJob: Job? = null
+    private var guestObserverJob: Job? = null
+    private var localShotsJob: Job? = null
+    private var lastGalleryCursor: DocumentSnapshot? = null
+    private val fullResMemoryCache = object : LinkedHashMap<String, ByteArray>(12, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ByteArray>?): Boolean = size > 10
+    }
+
+    // Combined gallery items merging Firestore page + local unsynced shots (for My Roll) + optimistic likes
+    val displayGalleryItems: StateFlow<List<GalleryPhotoItem>> = combine(
+        _galleryState,
+        _eventLocalShots,
+        likedPhotoIds,
+        _optimisticLikes
+    ) { gallery, localShots, serverLiked, optimistic ->
+        val localById = localShots.associateBy { it.photoId }
+        val remoteIds = gallery.remotePhotos.map { it.id }.toSet()
+
+        val mappedRemote = gallery.remotePhotos.map { doc ->
+            val local = localById[doc.id]
+            val serverHasLike = serverLiked.contains(doc.id)
+            val optLike = optimistic[doc.id]
+            val delta = when {
+                optLike == null || optLike == serverHasLike -> 0L
+                optLike -> 1L
+                else -> -1L
+            }
+            GalleryPhotoItem(
+                photoId = doc.id,
+                eventCode = doc.eventCode,
+                guestUid = doc.guestUid,
+                hostUid = doc.hostUid,
+                guestName = doc.guestName,
+                preset = doc.resolvedPreset(),
+                dateStampText = doc.dateStampText,
+                shotNumber = doc.shotNumber.toInt(),
+                aspectRatio = doc.aspectRatio.toFloat().coerceIn(0.55f, 1.8f),
+                thumbBase64 = doc.thumbBase64,
+                localThumbPath = local?.thumbLocalPath,
+                localFullPath = local?.fullLocalPath,
+                likeCount = (doc.likeCount + delta).coerceAtLeast(0L),
+                hiddenByHost = doc.hiddenByHost,
+                createdAtMs = doc.createdAt?.toDate()?.time ?: 0L,
+                uploadStatus = ShotUploadStatus.UPLOADED
+            )
+        }
+
+        // Prepend unsynced local shots in My Roll (and All Guests if user just shot offline)
+        val pendingLocalItems = localShots
+            .filter { it.photoId !in remoteIds && it.status != ShotUploadStatus.UPLOADED }
+            .map { entity ->
+                GalleryPhotoItem(
+                    photoId = entity.photoId,
+                    eventCode = entity.eventCode,
+                    guestUid = entity.guestUid,
+                    hostUid = entity.hostUid,
+                    guestName = entity.guestName,
+                    preset = FilmPreset.fromRaw(entity.preset),
+                    dateStampText = entity.dateStampText,
+                    shotNumber = entity.shotNumber,
+                    aspectRatio = entity.aspectRatio.coerceIn(0.55f, 1.8f),
+                    thumbBase64 = "",
+                    localThumbPath = entity.thumbLocalPath,
+                    localFullPath = entity.fullLocalPath,
+                    likeCount = 0L,
+                    hiddenByHost = false,
+                    createdAtMs = entity.createdAtMs,
+                    uploadStatus = entity.status
+                )
+            }
+
+        val combined = pendingLocalItems + mappedRemote
+        when (gallery.sort) {
+            GallerySort.NEWEST -> combined.sortedByDescending { it.createdAtMs }
+            GallerySort.MOST_LIKED -> combined.sortedWith(
+                compareByDescending<GalleryPhotoItem> { it.likeCount }
+                    .thenByDescending { it.createdAtMs }
+            )
+        }
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000L),
+        initialValue = emptyList()
+    )
+
+    // Effective liked IDs reflecting optimistic taps immediately
+    val effectiveLikedIds: StateFlow<Set<String>> = combine(
+        likedPhotoIds,
+        _optimisticLikes
+    ) { serverSet, optMap ->
+        val result = serverSet.toMutableSet()
+        optMap.forEach { (id, liked) ->
+            if (liked) result.add(id) else result.remove(id)
+        }
+        result.toSet()
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000L),
+        initialValue = emptySet()
+    )
+
+    // Effective remaining shots factoring in both synced server count and local unsynced queue
+    val effectiveShotsTaken: StateFlow<Int> = combine(
+        _guestRoll,
+        _eventLocalShots
+    ) { roll, localShots ->
+        val synced = roll?.shotsTaken?.toInt() ?: 0
+        val unsyncedCount = localShots.count { it.status != ShotUploadStatus.UPLOADED }
+        val maxLocalShot = localShots.maxOfOrNull { it.shotNumber } ?: 0
+        maxOf(synced + unsyncedCount, maxLocalShot)
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000L),
+        initialValue = 0
+    )
+
+    init {
+        uploadQueueManager.start()
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        guestWebServer.stop()
+        uploadQueueManager.stop()
+        eventObserverJob?.cancel()
+        guestObserverJob?.cancel()
+        localShotsJob?.cancel()
+    }
+
+    fun updateThemeAccentHex(hex: String) {
+        currentAccentHex = hex
+    }
+
+    fun ensureWebServerStarted() {
+        guestWebServer.start()
+    }
+
+    fun setPublicWebBaseUrl(url: String) {
+        val cleaned = url.trim().trimEnd('/')
+        _publicWebBaseUrl.value = cleaned
+        appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_PUBLIC_WEB_URL, cleaned)
+            .apply()
+    }
+
+    fun clearSnackbar() {
+        _snackbarMessage.value = null
+    }
+
+    fun showMessage(message: String) {
+        _snackbarMessage.value = message
+    }
+
+    fun dismissEventCoverIntro() {
+        _showEventCoverIntro.value = false
+    }
+
+    fun reopenEventCoverIntro() {
+        if (!_activeEvent.value?.coverBase64.isNullOrBlank()) {
+            _showEventCoverIntro.value = true
+        }
+    }
+
+    fun createEvent(
+        title: String,
+        hostNickname: String,
+        maxShots: Int,
+        revealMode: RevealMode,
+        revealDelayHours: Int,
+        hostPin: String,
+        coverUri: Uri? = null,
+        onCreated: () -> Unit
+    ) {
+        viewModelScope.launch {
+            _hubBusy.value = true
+            val encodedCover = if (coverUri != null) {
+                FilmProcessor.encodeCoverPhotoBase64(appContext, coverUri).orEmpty()
+            } else ""
+            val revealAtMs = if (revealMode == RevealMode.SCHEDULED) {
+                System.currentTimeMillis() + revealDelayHours.coerceAtLeast(1) * 3_600_000L
+            } else 0L
+            val result = repository.createEvent(
+                title = title,
+                hostNickname = hostNickname,
+                maxShotsPerGuest = maxShots,
+                revealMode = revealMode,
+                revealAtEpochMs = revealAtMs,
+                hostPin = hostPin,
+                coverBase64 = encodedCover
+            )
+            _hubBusy.value = false
+            result.fold(
+                onSuccess = { event ->
+                    enterEvent(event.eventCode)
+                    _snackbarMessage.value = "Event ${event.eventCode} ready — share your pass!"
+                    onCreated()
+                },
+                onFailure = { err ->
+                    _snackbarMessage.value = err.localizedMessage ?: "Failed to create event"
+                }
+            )
+        }
+    }
+
+    fun updateActiveEventCover(coverUri: Uri?) {
+        val code = _activeEventCode.value ?: return
+        viewModelScope.launch {
+            _hostConsoleState.update { it.copy(statusMessage = "Updating event cover…") }
+            val encoded = if (coverUri != null) {
+                FilmProcessor.encodeCoverPhotoBase64(appContext, coverUri)
+            } else ""
+            if (coverUri != null && encoded == null) {
+                _hostConsoleState.update { it.copy(statusMessage = "Could not process selected cover image") }
+                return@launch
+            }
+            val res = repository.updateEventCover(code, encoded.orEmpty())
+            _hostConsoleState.update {
+                it.copy(
+                    statusMessage = if (res.isSuccess) {
+                        if (encoded.isNullOrBlank()) "Event cover removed" else "Event start cover updated!"
+                    } else {
+                        res.exceptionOrNull()?.localizedMessage ?: "Failed to update cover"
+                    }
+                )
+            }
+        }
+    }
+
+    fun joinEvent(eventCodeRaw: String, nicknameRaw: String, onJoined: () -> Unit = {}) {
+        viewModelScope.launch {
+            _hubBusy.value = true
+            val result = repository.joinEvent(eventCodeRaw, nicknameRaw)
+            _hubBusy.value = false
+            result.fold(
+                onSuccess = { event ->
+                    enterEvent(event.eventCode)
+                    onJoined()
+                },
+                onFailure = { err ->
+                    _snackbarMessage.value = err.localizedMessage ?: "Could not join event"
+                }
+            )
+        }
+    }
+
+    fun enterEvent(eventCode: String) {
+        val code = SnapRollRepository.normalizeEventCode(eventCode)
+        _activeEventCode.value = code
+        _activeTab.value = ActiveTab.CAMERA
+        _hostConsoleState.value = HostConsoleState()
+        _lightboxState.value = LightboxState()
+        _isSelectionMode.value = false
+        _selectedPhotoIds.value = emptySet()
+        _showEventCoverIntro.value = false
+        shownCoverIntroForEventCode = null
+        lastGalleryCursor = null
+
+        eventObserverJob?.cancel()
+        eventObserverJob = viewModelScope.launch {
+            repository.observeEvent(code)
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    _snackbarMessage.value = (firestoreError ?: error).message ?: "Event sync interrupted"
+                }
+                .collect { doc ->
+                    _activeEvent.value = doc
+                    if (doc != null && doc.coverBase64.isNotBlank() && shownCoverIntroForEventCode != code) {
+                        shownCoverIntroForEventCode = code
+                        _showEventCoverIntro.value = true
+                    }
+                }
+        }
+
+        guestObserverJob?.cancel()
+        guestObserverJob = viewModelScope.launch {
+            repository.observeGuestRoll(code, currentUserId)
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                }
+                .collect { roll ->
+                    _guestRoll.value = roll
+                }
+        }
+
+        localShotsJob?.cancel()
+        localShotsJob = viewModelScope.launch {
+            pendingShotDao.observeEventShots(code, currentUserId).collect { shots ->
+                _eventLocalShots.value = shots
+            }
+        }
+
+        guestWebServer.start()
+        refreshGallery()
+    }
+
+    fun exitEvent() {
+        guestWebServer.stop()
+        eventObserverJob?.cancel()
+        guestObserverJob?.cancel()
+        localShotsJob?.cancel()
+        _activeEventCode.value = null
+        _activeEvent.value = null
+        _guestRoll.value = null
+        _eventLocalShots.value = emptyList()
+        _galleryState.value = GalleryUiState()
+        _lightboxState.value = LightboxState()
+        _hostConsoleState.value = HostConsoleState()
+        _isSelectionMode.value = false
+        _selectedPhotoIds.value = emptySet()
+        _showEventCoverIntro.value = false
+        shownCoverIntroForEventCode = null
+        lastGalleryCursor = null
+    }
+
+    fun selectTab(tab: ActiveTab) {
+        _activeTab.value = tab
+        if (tab == ActiveTab.GALLERY) {
+            refreshGallery()
+        }
+    }
+
+    // --- Camera Controls ---
+    fun selectPreset(preset: FilmPreset) {
+        _cameraControls.update { it.copy(preset = preset) }
+    }
+
+    fun cycleFlashMode() {
+        _cameraControls.update { state ->
+            val next = when (state.flashMode) {
+                FlashMode.OFF -> FlashMode.HARDWARE
+                FlashMode.HARDWARE -> FlashMode.SCREEN_FLASH
+                FlashMode.SCREEN_FLASH -> FlashMode.OFF
+            }
+            state.copy(flashMode = next)
+        }
+    }
+
+    fun toggleDateStamp() {
+        _cameraControls.update { it.copy(dateStampEnabled = !it.dateStampEnabled) }
+    }
+
+    fun toggleShutterSound() {
+        _cameraControls.update { it.copy(shutterSoundEnabled = !it.shutterSoundEnabled) }
+    }
+
+    fun flipCamera() {
+        _cameraControls.update { state ->
+            val nextFacing = if (state.lensFacing == CameraSelector.LENS_FACING_BACK) {
+                CameraSelector.LENS_FACING_FRONT
+            } else {
+                CameraSelector.LENS_FACING_BACK
+            }
+            val adjustedFlash = if (nextFacing == CameraSelector.LENS_FACING_FRONT && state.flashMode == FlashMode.HARDWARE) {
+                FlashMode.SCREEN_FLASH
+            } else state.flashMode
+            state.copy(lensFacing = nextFacing, flashMode = adjustedFlash)
+        }
+    }
+
+    fun setCapturing(capturing: Boolean) {
+        _cameraControls.update { it.copy(isCapturing = capturing) }
+    }
+
+    fun processAndQueueShot(rawImageFile: File) {
+        val event = _activeEvent.value ?: run {
+            rawImageFile.delete()
+            setCapturing(false)
+            return
+        }
+        val roll = _guestRoll.value
+        val maxShots = (roll?.maxShots ?: event.maxShotsPerGuest).toInt().coerceIn(1, 100)
+        val nextShotNum = effectiveShotsTaken.value + 1
+        if (nextShotNum > maxShots) {
+            rawImageFile.delete()
+            setCapturing(false)
+            _snackbarMessage.value = "Your film roll is complete ($maxShots/$maxShots)"
+            return
+        }
+
+        val controls = _cameraControls.value
+        val guestName = roll?.nickname?.ifBlank { currentUserDisplayName } ?: currentUserDisplayName.ifBlank { "Guest" }
+        val photoId = SnapRollRepository.generateSortablePhotoId()
+
+        viewModelScope.launch {
+            try {
+                val processed = FilmProcessor.processCapturedImage(
+                    context = appContext,
+                    rawFile = rawImageFile,
+                    photoId = photoId,
+                    preset = controls.preset,
+                    includeDateStamp = controls.dateStampEnabled,
+                    mirrorHorizontally = controls.lensFacing == CameraSelector.LENS_FACING_FRONT
+                )
+
+                val entity = PendingShotEntity(
+                    photoId = photoId,
+                    eventCode = event.eventCode,
+                    guestUid = currentUserId,
+                    hostUid = event.hostUid,
+                    guestName = guestName.take(30),
+                    preset = controls.preset.name,
+                    dateStampText = processed.dateStampText,
+                    shotNumber = nextShotNum,
+                    aspectRatio = processed.aspectRatio,
+                    width = processed.width,
+                    height = processed.height,
+                    thumbLocalPath = processed.thumbLocalPath,
+                    fullLocalPath = processed.fullLocalPath,
+                    status = ShotUploadStatus.PENDING,
+                    createdAtMs = System.currentTimeMillis()
+                )
+                uploadQueueManager.enqueueAndSync(entity)
+                _cameraControls.update {
+                    it.copy(
+                        isCapturing = false,
+                        lastCapturedThumbPath = processed.thumbLocalPath
+                    )
+                }
+                if (event.isCurrentlyDeveloping()) {
+                    _snackbarMessage.value = "Frame #$nextShotNum sealed for darkroom reveal"
+                } else {
+                    _snackbarMessage.value = "Frame #$nextShotNum captured & queued"
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Film processing failed", e)
+                rawImageFile.delete()
+                _cameraControls.update { it.copy(isCapturing = false) }
+                _snackbarMessage.value = "Film processing error: ${e.localizedMessage ?: "Retry shot"}"
+            }
+        }
+    }
+
+    fun retryOfflineUploadsNow() {
+        uploadQueueManager.triggerImmediateSync()
+        _snackbarMessage.value = "Retrying queued film uploads…"
+    }
+
+    // --- Shared Event Gallery ---
+    fun setGalleryFilter(filter: GalleryFilter) {
+        if (_galleryState.value.filter == filter) return
+        _galleryState.update { it.copy(filter = filter) }
+        refreshGallery()
+    }
+
+    fun setGallerySort(sort: GallerySort) {
+        _galleryState.update { it.copy(sort = sort) }
+    }
+
+    fun refreshGallery() {
+        val code = _activeEventCode.value ?: return
+        val filter = _galleryState.value.filter
+        lastGalleryCursor = null
+
+        viewModelScope.launch {
+            _galleryState.update { it.copy(isLoadingFirstPage = true, errorMessage = null) }
+            val result = repository.fetchGalleryPage(
+                eventCode = code,
+                onlyMyRoll = filter == GalleryFilter.MY_ROLL,
+                hostModerationAll = false,
+                pageSize = 20L,
+                cursor = null
+            )
+            result.fold(
+                onSuccess = { page ->
+                    lastGalleryCursor = page.lastSnapshot
+                    _galleryState.update {
+                        it.copy(
+                            remotePhotos = page.photos,
+                            isLoadingFirstPage = false,
+                            hasMore = page.hasMore,
+                            errorMessage = null
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _galleryState.update {
+                        it.copy(
+                            isLoadingFirstPage = false,
+                            errorMessage = err.localizedMessage ?: "Failed to load shared gallery"
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun loadMoreGallery() {
+        val code = _activeEventCode.value ?: return
+        val current = _galleryState.value
+        if (current.isLoadingMore || current.isLoadingFirstPage || !current.hasMore || lastGalleryCursor == null) return
+
+        viewModelScope.launch {
+            _galleryState.update { it.copy(isLoadingMore = true) }
+            val result = repository.fetchGalleryPage(
+                eventCode = code,
+                onlyMyRoll = current.filter == GalleryFilter.MY_ROLL,
+                hostModerationAll = false,
+                pageSize = 20L,
+                cursor = lastGalleryCursor
+            )
+            result.fold(
+                onSuccess = { page ->
+                    lastGalleryCursor = page.lastSnapshot ?: lastGalleryCursor
+                    _galleryState.update { state ->
+                        val existingIds = state.remotePhotos.map { it.id }.toSet()
+                        val merged = state.remotePhotos + page.photos.filter { it.id !in existingIds }
+                        state.copy(
+                            remotePhotos = merged,
+                            isLoadingMore = false,
+                            hasMore = page.hasMore
+                        )
+                    }
+                },
+                onFailure = {
+                    _galleryState.update { it.copy(isLoadingMore = false) }
+                }
+            )
+        }
+    }
+
+    fun toggleLikePhoto(item: GalleryPhotoItem) {
+        if (item.uploadStatus != ShotUploadStatus.UPLOADED) {
+            _snackbarMessage.value = "Photo is still syncing to the event gallery"
+            return
+        }
+        val currentlyLiked = effectiveLikedIds.value.contains(item.photoId)
+        val targetLiked = !currentlyLiked
+        _optimisticLikes.update { it + (item.photoId to targetLiked) }
+
+        likeDebounceJobs[item.photoId]?.cancel()
+        likeDebounceJobs[item.photoId] = viewModelScope.launch {
+            delay(320L)
+            val result = repository.toggleLike(item.eventCode, item.photoId, targetLiked)
+            if (result.isFailure) {
+                // Revert optimistic state on failure
+                _optimisticLikes.update { it - item.photoId }
+                _snackbarMessage.value = "Could not sync reaction"
+            } else {
+                // Sync local remotePhotos likeCount to match committed state cleanly
+                _galleryState.update { state ->
+                    val updated = state.remotePhotos.map { doc ->
+                        if (doc.id == item.photoId) {
+                            val newCount = (doc.likeCount + if (targetLiked) 1L else -1L).coerceAtLeast(0L)
+                            doc.copy(likeCount = newCount)
+                        } else doc
+                    }
+                    state.copy(remotePhotos = updated)
+                }
+                _optimisticLikes.update { it - item.photoId }
+            }
+        }
+    }
+
+    // --- Lightbox On-Demand Full-Res ---
+    fun openLightbox(item: GalleryPhotoItem) {
+        _lightboxState.value = LightboxState(item = item, isLoadingFullRes = true)
+        viewModelScope.launch {
+            // 1. Check local disk cache first
+            val localBytes = withContext(Dispatchers.IO) {
+                item.localFullPath?.let { path ->
+                    val f = File(path)
+                    if (f.exists()) f.readBytes() else null
+                } ?: pendingShotDao.getByPhotoId(item.photoId)?.fullLocalPath?.let { path ->
+                    val f = File(path)
+                    if (f.exists()) f.readBytes() else null
+                }
+            }
+            if (localBytes != null) {
+                _lightboxState.update { it.copy(fullImageBytes = localBytes, isLoadingFullRes = false) }
+                return@launch
+            }
+
+            // 2. Check in-memory LRU cache
+            fullResMemoryCache[item.photoId]?.let { cached ->
+                _lightboxState.update { it.copy(fullImageBytes = cached, isLoadingFullRes = false) }
+                return@launch
+            }
+
+            // 3. Fetch on-demand full-res payload from Firestore
+            val res = repository.fetchFullResBase64(item.eventCode, item.photoId)
+            res.fold(
+                onSuccess = { b64 ->
+                    val bytes = withContext(Dispatchers.Default) { Base64.decode(b64, Base64.DEFAULT) }
+                    fullResMemoryCache[item.photoId] = bytes
+                    _lightboxState.update { it.copy(fullImageBytes = bytes, isLoadingFullRes = false) }
+                },
+                onFailure = { err ->
+                    // Fallback to thumbnail bytes if full-res unavailable
+                    val thumbFallback = if (item.thumbBase64.isNotBlank()) {
+                        withContext(Dispatchers.Default) { Base64.decode(item.thumbBase64, Base64.DEFAULT) }
+                    } else null
+                    _lightboxState.update {
+                        it.copy(
+                            fullImageBytes = thumbFallback,
+                            isLoadingFullRes = false,
+                            errorMessage = err.localizedMessage
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun closeLightbox() {
+        _lightboxState.value = LightboxState()
+    }
+
+    fun saveCurrentLightboxPhotoToGallery() {
+        val state = _lightboxState.value
+        val item = state.item ?: return
+        val bytes = state.fullImageBytes ?: return
+        viewModelScope.launch {
+            _lightboxState.update { it.copy(isSavingToGallery = true) }
+            val fileName = "SnapRoll_${item.eventCode}_shot${item.shotNumber}_${item.photoId.takeLast(6)}.jpg"
+            val result = ExportManager.saveJpegToGallery(
+                context = appContext,
+                jpegBytes = bytes,
+                fileName = fileName,
+                albumSubfolder = item.eventCode,
+                showNotification = true
+            )
+            _lightboxState.update { it.copy(isSavingToGallery = false) }
+            _snackbarMessage.value = if (result.isSuccess) {
+                "Saved to Gallery (Pictures/SnapRoll/${item.eventCode})"
+            } else {
+                "Could not save photo: ${result.exceptionOrNull()?.localizedMessage}"
+            }
+        }
+    }
+
+    // --- Multi-Photo Selection & Selective Download ---
+    fun toggleSelectionMode(forceEnabled: Boolean? = null) {
+        val next = forceEnabled ?: !_isSelectionMode.value
+        _isSelectionMode.value = next
+        if (!next) {
+            _selectedPhotoIds.value = emptySet()
+        }
+    }
+
+    fun togglePhotoSelected(photoId: String) {
+        if (!_isSelectionMode.value) {
+            _isSelectionMode.value = true
+        }
+        _selectedPhotoIds.update { set ->
+            if (photoId in set) set - photoId else set + photoId
+        }
+    }
+
+    fun selectAllVisiblePhotos() {
+        val allIds = displayGalleryItems.value.map { it.photoId }.toSet()
+        _isSelectionMode.value = true
+        _selectedPhotoIds.value = allIds
+    }
+
+    fun clearPhotoSelection() {
+        _selectedPhotoIds.value = emptySet()
+    }
+
+    fun downloadSelectedPhotosToGallery() {
+        val code = _activeEventCode.value ?: return
+        val selectedIds = _selectedPhotoIds.value
+        val chosen = displayGalleryItems.value.filter { it.photoId in selectedIds }
+        if (chosen.isEmpty()) {
+            _snackbarMessage.value = "Select one or more photos to download"
+            return
+        }
+        viewModelScope.launch {
+            _downloadProgress.value = ExportProgress(0, chosen.size, "Starting download…")
+            val res = ExportManager.saveSelectedPhotosToGallery(
+                context = appContext,
+                eventCode = code,
+                items = chosen,
+                resolveFullBytes = { item -> resolveFullBytesForItem(item) },
+                onProgress = { progress -> _downloadProgress.value = progress }
+            )
+            _downloadProgress.value = null
+            _isSelectionMode.value = false
+            _selectedPhotoIds.value = emptySet()
+            _snackbarMessage.value = res.fold(
+                onSuccess = { count -> "Downloaded $count photos to Gallery (Pictures/SnapRoll/$code)" },
+                onFailure = { err -> err.localizedMessage ?: "Download failed" }
+            )
+        }
+    }
+
+    fun exportSelectedPhotosToZip(destinationUri: Uri) {
+        val selectedIds = _selectedPhotoIds.value
+        val chosen = displayGalleryItems.value.filter { it.photoId in selectedIds }
+        if (chosen.isEmpty()) {
+            _snackbarMessage.value = "Select one or more photos to export"
+            return
+        }
+        viewModelScope.launch {
+            _downloadProgress.value = ExportProgress(0, chosen.size, "Preparing ZIP…")
+            val res = ExportManager.exportSelectedPhotosToZip(
+                context = appContext,
+                destinationUri = destinationUri,
+                items = chosen,
+                resolveFullBytes = { item -> resolveFullBytesForItem(item) },
+                onProgress = { progress -> _downloadProgress.value = progress }
+            )
+            _downloadProgress.value = null
+            _isSelectionMode.value = false
+            _selectedPhotoIds.value = emptySet()
+            _snackbarMessage.value = res.fold(
+                onSuccess = { count -> "Exported $count selected photos to ZIP!" },
+                onFailure = { err -> err.localizedMessage ?: "ZIP export failed" }
+            )
+        }
+    }
+
+    private suspend fun resolveFullBytesForItem(item: GalleryPhotoItem): ByteArray? {
+        fullResMemoryCache[item.photoId]?.let { return it }
+        val local = withContext(Dispatchers.IO) {
+            item.localFullPath?.let { path ->
+                val f = File(path)
+                if (f.exists()) f.readBytes() else null
+            } ?: pendingShotDao.getByPhotoId(item.photoId)?.fullLocalPath?.let { path ->
+                val f = File(path)
+                if (f.exists()) f.readBytes() else null
+            }
+        }
+        if (local != null) return local
+        val remote = repository.fetchFullResBase64(item.eventCode, item.photoId).getOrNull() ?: return null
+        return withContext(Dispatchers.Default) { Base64.decode(remote, Base64.DEFAULT) }
+    }
+
+    // --- Host Moderation & Bulk Export ---
+    fun openHostConsole() {
+        val event = _activeEvent.value ?: return
+        val isHost = event.hostUid == currentUserId
+        if (!isHost) {
+            _snackbarMessage.value = "Only the event host can access moderation & export"
+            return
+        }
+        val needsPin = event.hostPinHash.isNotBlank() && !_hostConsoleState.value.isPinUnlocked
+        _hostConsoleState.update {
+            it.copy(
+                isOpen = true,
+                isPinUnlocked = !needsPin,
+                statusMessage = null
+            )
+        }
+        if (!needsPin) {
+            loadHostModerationData()
+        }
+    }
+
+    fun closeHostConsole() {
+        _hostConsoleState.update { it.copy(isOpen = false, statusMessage = null) }
+    }
+
+    fun verifyHostPin(pinInput: String) {
+        val event = _activeEvent.value ?: return
+        val candidateHash = SnapRollRepository.sha256Hex(pinInput.trim())
+        if (candidateHash == event.hostPinHash) {
+            _hostConsoleState.update { it.copy(isPinUnlocked = true, statusMessage = null) }
+            loadHostModerationData()
+        } else {
+            _hostConsoleState.update { it.copy(statusMessage = "Incorrect Host PIN") }
+        }
+    }
+
+    fun loadHostModerationData() {
+        val code = _activeEventCode.value ?: return
+        viewModelScope.launch {
+            _hostConsoleState.update { it.copy(isLoadingModeration = true) }
+            val photosRes = repository.fetchGalleryPage(
+                eventCode = code,
+                onlyMyRoll = false,
+                hostModerationAll = true,
+                pageSize = 60L,
+                cursor = null
+            )
+            val guestsRes = repository.fetchHostGuestCount(code)
+            _hostConsoleState.update { state ->
+                state.copy(
+                    moderationPhotos = photosRes.getOrNull()?.photos ?: state.moderationPhotos,
+                    guestCount = guestsRes.getOrNull() ?: state.guestCount,
+                    isLoadingModeration = false
+                )
+            }
+        }
+    }
+
+    fun togglePhotoHiddenByHost(photo: EventPhotoDoc) {
+        val code = _activeEventCode.value ?: return
+        val nextHidden = !photo.hiddenByHost
+        viewModelScope.launch {
+            val result = repository.setPhotoHiddenByHost(code, photo.id, nextHidden)
+            if (result.isSuccess) {
+                _hostConsoleState.update { state ->
+                    state.copy(
+                        moderationPhotos = state.moderationPhotos.map {
+                            if (it.id == photo.id) it.copy(
+                                hiddenByHost = nextHidden,
+                                feedKey = if (nextHidden) "${code}_HIDDEN" else "${code}_VISIBLE"
+                            ) else it
+                        },
+                        statusMessage = if (nextHidden) "Frame hidden from shared gallery" else "Frame restored to shared gallery"
+                    )
+                }
+                refreshGallery()
+            } else {
+                _hostConsoleState.update {
+                    it.copy(statusMessage = result.exceptionOrNull()?.localizedMessage ?: "Moderation update failed")
+                }
+            }
+        }
+    }
+
+    fun updateEventRevealMode(revealMode: RevealMode, delayHoursFromNow: Int = 2) {
+        val code = _activeEventCode.value ?: return
+        val revealAtMs = if (revealMode == RevealMode.SCHEDULED) {
+            System.currentTimeMillis() + delayHoursFromNow.coerceAtLeast(1) * 3_600_000L
+        } else 0L
+        viewModelScope.launch {
+            val res = repository.updateRevealSettings(code, revealMode, revealAtMs)
+            _hostConsoleState.update {
+                it.copy(
+                    statusMessage = if (res.isSuccess) {
+                        if (revealMode == RevealMode.INSTANT) "Film developed — gallery unlocked for all guests!"
+                        else "Darkroom countdown set for +${delayHoursFromNow}h"
+                    } else {
+                        res.exceptionOrNull()?.localizedMessage ?: "Failed to update reveal setting"
+                    }
+                )
+            }
+        }
+    }
+
+    fun exportAllPhotosToZip(destinationUri: Uri) {
+        val code = _activeEventCode.value ?: return
+        viewModelScope.launch {
+            _hostConsoleState.update {
+                it.copy(
+                    exportProgress = ExportProgress(0, 1, "Fetching event roll manifest…"),
+                    statusMessage = null
+                )
+            }
+            val listRes = repository.fetchAllVisiblePhotosForExport(code)
+            val photos = listRes.getOrElse { err ->
+                _hostConsoleState.update {
+                    it.copy(
+                        exportProgress = null,
+                        statusMessage = err.localizedMessage ?: "Could not list event photos"
+                    )
+                }
+                return@launch
+            }
+            val zipRes = ExportManager.exportEventZipToUri(
+                context = appContext,
+                destinationUri = destinationUri,
+                photos = photos,
+                resolveFullBytes = { photo -> resolveFullBytesForExport(photo) },
+                onProgress = { progress ->
+                    _hostConsoleState.update { it.copy(exportProgress = progress) }
+                }
+            )
+            _hostConsoleState.update {
+                it.copy(
+                    exportProgress = null,
+                    statusMessage = zipRes.fold(
+                        onSuccess = { count -> "Exported $count full-res photos to ZIP bundle!" },
+                        onFailure = { err -> err.localizedMessage ?: "ZIP export failed" }
+                    )
+                )
+            }
+        }
+    }
+
+    fun saveAllEventPhotosToGallery() {
+        val code = _activeEventCode.value ?: return
+        viewModelScope.launch {
+            _hostConsoleState.update {
+                it.copy(
+                    exportProgress = ExportProgress(0, 1, "Preparing event roll…"),
+                    statusMessage = null
+                )
+            }
+            val listRes = repository.fetchAllVisiblePhotosForExport(code)
+            val photos = listRes.getOrElse { err ->
+                _hostConsoleState.update {
+                    it.copy(
+                        exportProgress = null,
+                        statusMessage = err.localizedMessage ?: "Could not fetch photos"
+                    )
+                }
+                return@launch
+            }
+            val saveRes = ExportManager.saveAllEventPhotosToGallery(
+                context = appContext,
+                eventCode = code,
+                photos = photos,
+                resolveFullBytes = { photo -> resolveFullBytesForExport(photo) },
+                onProgress = { progress ->
+                    _hostConsoleState.update { it.copy(exportProgress = progress) }
+                }
+            )
+            _hostConsoleState.update {
+                it.copy(
+                    exportProgress = null,
+                    statusMessage = saveRes.fold(
+                        onSuccess = { count -> "Saved $count photos to Gallery (Pictures/SnapRoll/$code)" },
+                        onFailure = { err -> err.localizedMessage ?: "Gallery export failed" }
+                    )
+                )
+            }
+        }
+    }
+
+    private suspend fun resolveFullBytesForExport(photo: EventPhotoDoc): ByteArray? {
+        fullResMemoryCache[photo.id]?.let { return it }
+        val local = withContext(Dispatchers.IO) {
+            pendingShotDao.getByPhotoId(photo.id)?.fullLocalPath?.let { path ->
+                val f = File(path)
+                if (f.exists()) f.readBytes() else null
+            }
+        }
+        if (local != null) return local
+        val remote = repository.fetchFullResBase64(photo.eventCode, photo.id).getOrNull() ?: return null
+        return withContext(Dispatchers.Default) { Base64.decode(remote, Base64.DEFAULT) }
+    }
+
+    private companion object {
+        const val TAG = "SnapRollVM"
+        const val PREFS_NAME = "snaproll_settings"
+        const val KEY_PUBLIC_WEB_URL = "public_web_base_url"
+        const val DEFAULT_PUBLIC_WEB_URL = "https://gen-lang-client-0551619199.web.app"
+    }
+}

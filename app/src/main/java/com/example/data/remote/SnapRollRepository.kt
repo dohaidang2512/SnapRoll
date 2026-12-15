@@ -1,0 +1,732 @@
+package com.example.data.remote
+
+import android.content.Context
+import com.example.R
+import com.example.data.model.EventDoc
+import com.example.data.model.EventPhotoDoc
+import com.example.data.model.GuestRollDoc
+import com.example.data.model.JoinedEventRef
+import com.example.data.model.PhotoPayloadDoc
+import com.example.data.model.RevealMode
+import com.example.data.model.UserEventLikeDoc
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.snapshots
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.tasks.await
+import java.security.MessageDigest
+import java.util.Locale
+
+data class GalleryPageResult(
+    val photos: List<EventPhotoDoc>,
+    val lastSnapshot: DocumentSnapshot?,
+    val hasMore: Boolean
+)
+
+class SnapRollRepository(
+    private val db: FirebaseFirestore,
+    private val auth: FirebaseAuth = Firebase.auth
+) {
+    constructor(context: Context) : this(
+        FirebaseFirestore.getInstance(
+            context.applicationContext.getString(R.string.firestore_database_id)
+        )
+    )
+
+    private fun requireUserId(): String {
+        return auth.currentUser?.uid?.takeIf { it.isNotBlank() }
+            ?: throw IllegalStateException("User must be signed in with Google before accessing Firestore.")
+    }
+
+    fun observeJoinedEvents(userId: String): Flow<List<JoinedEventRef>> = flow {
+        val uid = requireUserId()
+        check(uid == userId) { "Signed-in user mismatch" }
+        val path = "users/$uid/joinedEvents"
+        emitAll(
+            db.collection("users").document(uid).collection("joinedEvents")
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        JoinedEventRef::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedByDescending { it.updatedAt?.toDate()?.time ?: 0L }
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val ex = firestoreError ?: (error as? Exception)
+                    if (ex != null && auth.currentUser?.uid == uid) {
+                        handleFirestoreError(ex, OperationType.LIST, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    fun observeEvent(eventCode: String): Flow<EventDoc?> = flow {
+        val uid = requireUserId()
+        val code = normalizeEventCode(eventCode)
+        val path = "events/$code"
+        emitAll(
+            db.collection("events").document(code)
+                .snapshots()
+                .map { snapshot ->
+                    if (snapshot.exists()) {
+                        snapshot.toObject(
+                            EventDoc::class.java,
+                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                        )
+                    } else null
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val ex = firestoreError ?: (error as? Exception)
+                    if (ex != null && auth.currentUser?.uid == uid) {
+                        handleFirestoreError(ex, OperationType.GET, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    fun observeGuestRoll(eventCode: String, guestUid: String): Flow<GuestRollDoc?> = flow {
+        val uid = requireUserId()
+        check(uid == guestUid) { "Signed-in user mismatch" }
+        val code = normalizeEventCode(eventCode)
+        val path = "events/$code/guests/$uid"
+        emitAll(
+            db.collection("events").document(code)
+                .collection("guests").document(uid)
+                .snapshots()
+                .map { snapshot ->
+                    if (snapshot.exists()) {
+                        snapshot.toObject(
+                            GuestRollDoc::class.java,
+                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                        )
+                    } else null
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val ex = firestoreError ?: (error as? Exception)
+                    if (ex != null && auth.currentUser?.uid == uid) {
+                        handleFirestoreError(ex, OperationType.GET, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    fun observeUserLikes(userId: String): Flow<Set<String>> = flow {
+        val uid = requireUserId()
+        check(uid == userId) { "Signed-in user mismatch" }
+        val path = "users/$uid/eventLikes"
+        emitAll(
+            db.collection("users").document(uid).collection("eventLikes")
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        UserEventLikeDoc::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).map { it.photoId }.toSet()
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val ex = firestoreError ?: (error as? Exception)
+                    if (ex != null && auth.currentUser?.uid == uid) {
+                        handleFirestoreError(ex, OperationType.LIST, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    suspend fun createEvent(
+        title: String,
+        hostNickname: String,
+        maxShotsPerGuest: Int,
+        revealMode: RevealMode,
+        revealAtEpochMs: Long,
+        hostPin: String,
+        coverBase64: String = ""
+    ): Result<EventDoc> {
+        val cleanTitle = title.trim().take(60)
+        val cleanHostName = hostNickname.trim().take(30).ifBlank { "Host" }
+        val safeMaxShots = maxShotsPerGuest.coerceIn(1, 100)
+        val pinHash = if (hostPin.isNotBlank()) sha256Hex(hostPin.trim()) else ""
+        val safeCover = coverBase64.take(155_000)
+        var code = generateEventCode()
+        var path = "events/$code"
+
+        return try {
+            val uid = requireUserId()
+            require(cleanTitle.isNotBlank()) { "Event title cannot be empty" }
+
+            // Ensure generated event code is unused
+            var attempts = 0
+            while (attempts < 4) {
+                val existingSnap = db.collection("events").document(code).get().await()
+                if (!existingSnap.exists()) break
+                code = generateEventCode()
+                attempts++
+            }
+            path = "events/$code"
+
+            val eventRef = db.collection("events").document(code)
+            val eventPayload = mapOf(
+                "eventCode" to code,
+                "title" to cleanTitle,
+                "hostUid" to uid,
+                "hostName" to cleanHostName,
+                "hostPinHash" to pinHash,
+                "maxShotsPerGuest" to safeMaxShots.toLong(),
+                "revealMode" to revealMode.name,
+                "revealAtEpochMs" to if (revealMode == RevealMode.SCHEDULED) revealAtEpochMs.coerceAtLeast(0L) else 0L,
+                "totalPhotosCount" to 0L,
+                "coverBase64" to safeCover,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            eventRef.set(eventPayload).await()
+
+            val guestRef = eventRef.collection("guests").document(uid)
+            val guestPayload = mapOf(
+                "guestUid" to uid,
+                "eventCode" to code,
+                "hostUid" to uid,
+                "nickname" to cleanHostName,
+                "shotsTaken" to 0L,
+                "maxShots" to safeMaxShots.toLong(),
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            guestRef.set(guestPayload).await()
+
+            val joinedRef = db.collection("users").document(uid)
+                .collection("joinedEvents").document(code)
+            joinedRef.set(
+                mapOf(
+                    "eventCode" to code,
+                    "title" to cleanTitle,
+                    "nickname" to cleanHostName,
+                    "role" to "HOST",
+                    "coverBase64" to safeCover,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+
+            val createdDoc = eventRef.get().await().toObject(
+                EventDoc::class.java,
+                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+            ) ?: EventDoc(
+                id = code,
+                eventCode = code,
+                title = cleanTitle,
+                hostUid = uid,
+                hostName = cleanHostName,
+                hostPinHash = pinHash,
+                maxShotsPerGuest = safeMaxShots.toLong(),
+                revealMode = revealMode.name,
+                revealAtEpochMs = if (revealMode == RevealMode.SCHEDULED) revealAtEpochMs else 0L,
+                totalPhotosCount = 0L,
+                coverBase64 = safeCover
+            )
+            Result.success(createdDoc)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun joinEvent(eventCodeRaw: String, nicknameRaw: String): Result<EventDoc> {
+        val code = normalizeEventCode(eventCodeRaw)
+        val nickname = nicknameRaw.trim().take(30)
+        val eventPath = "events/$code"
+        return try {
+            val uid = requireUserId()
+            require(code.matches(Regex("^[A-Z0-9]{4,12}$"))) {
+                "Enter a valid 4–12 character event code (letters & numbers)"
+            }
+            require(nickname.isNotBlank()) { "Please enter your display nickname" }
+
+            val eventRef = db.collection("events").document(code)
+            val eventSnap = eventRef.get().await()
+            if (!eventSnap.exists()) {
+                return Result.failure(IllegalArgumentException("No event found for code \"$code\""))
+            }
+            val eventDoc = eventSnap.toObject(
+                EventDoc::class.java,
+                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+            ) ?: return Result.failure(IllegalStateException("Could not parse event details"))
+
+            val guestRef = eventRef.collection("guests").document(uid)
+            val guestSnap = guestRef.get().await()
+            if (!guestSnap.exists()) {
+                guestRef.set(
+                    mapOf(
+                        "guestUid" to uid,
+                        "eventCode" to code,
+                        "hostUid" to eventDoc.hostUid,
+                        "nickname" to nickname,
+                        "shotsTaken" to 0L,
+                        "maxShots" to eventDoc.maxShotsPerGuest.coerceIn(1L, 100L),
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } else {
+                guestRef.update(
+                    mapOf(
+                        "nickname" to nickname,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+
+            val role = if (eventDoc.hostUid == uid) "HOST" else "GUEST"
+            val joinedRef = db.collection("users").document(uid)
+                .collection("joinedEvents").document(code)
+            val joinedSnap = joinedRef.get().await()
+            if (!joinedSnap.exists()) {
+                joinedRef.set(
+                    mapOf(
+                        "eventCode" to code,
+                        "title" to eventDoc.title,
+                        "nickname" to nickname,
+                        "role" to role,
+                        "coverBase64" to eventDoc.coverBase64.take(155_000),
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } else {
+                joinedRef.update(
+                    mapOf(
+                        "title" to eventDoc.title,
+                        "nickname" to nickname,
+                        "role" to role,
+                        "coverBase64" to eventDoc.coverBase64.take(155_000),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+
+            Result.success(eventDoc)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, eventPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun fetchGalleryPage(
+        eventCode: String,
+        onlyMyRoll: Boolean,
+        hostModerationAll: Boolean,
+        pageSize: Long = 20L,
+        cursor: DocumentSnapshot? = null
+    ): Result<GalleryPageResult> {
+        val code = normalizeEventCode(eventCode)
+        val path = "events/$code/photos"
+        return try {
+            val uid = requireUserId()
+            val collection = db.collection("events").document(code).collection("photos")
+            var query = when {
+                hostModerationAll -> collection.whereEqualTo("hostUid", uid)
+                onlyMyRoll -> collection.whereEqualTo("guestUid", uid)
+                else -> collection.whereEqualTo("feedKey", "${code}_VISIBLE")
+            }
+            if (cursor != null) {
+                query = query.startAfter(cursor)
+            }
+            val snap = query.limit(pageSize).get().await()
+            val docs = snap.documents
+            val photos = snap.toObjects(
+                EventPhotoDoc::class.java,
+                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+            )
+            Result.success(
+                GalleryPageResult(
+                    photos = photos,
+                    lastSnapshot = docs.lastOrNull(),
+                    hasMore = docs.size.toLong() >= pageSize
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun uploadProcessedShot(
+        photoId: String,
+        eventCode: String,
+        hostUid: String,
+        guestName: String,
+        preset: String,
+        dateStampText: String,
+        shotNumber: Int,
+        aspectRatio: Double,
+        thumbBase64: String,
+        fullBase64: String,
+        width: Int,
+        height: Int,
+        skipGuestShotIncrement: Boolean = false
+    ): Result<Unit> {
+        val code = normalizeEventCode(eventCode)
+        val photoPath = "events/$code/photos/$photoId"
+        return try {
+            val uid = requireUserId()
+            val eventRef = db.collection("events").document(code)
+            val photoRef = eventRef.collection("photos").document(photoId)
+            val payloadRef = eventRef.collection("photoPayloads").document(photoId)
+            val guestRef = eventRef.collection("guests").document(uid)
+
+            // Idempotency check in case a previous retry committed before network dropped
+            val existingPhoto = photoRef.get().await()
+            if (existingPhoto.exists()) {
+                return Result.success(Unit)
+            }
+
+            val guestSnap = guestRef.get().await()
+            val currentShotsTaken = guestSnap.getLong("shotsTaken") ?: 0L
+            val maxShots = guestSnap.getLong("maxShots") ?: 27L
+
+            val batch = db.batch()
+            batch.set(
+                photoRef,
+                mapOf(
+                    "eventCode" to code,
+                    "feedKey" to "${code}_VISIBLE",
+                    "guestUid" to uid,
+                    "hostUid" to hostUid,
+                    "guestName" to guestName.take(30).ifBlank { "Guest" },
+                    "preset" to preset,
+                    "dateStampText" to dateStampText.take(16),
+                    "shotNumber" to shotNumber.coerceIn(1, 100).toLong(),
+                    "aspectRatio" to aspectRatio.coerceIn(0.4, 2.5),
+                    "thumbBase64" to thumbBase64,
+                    "likeCount" to 0L,
+                    "hiddenByHost" to false,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.set(
+                payloadRef,
+                mapOf(
+                    "eventCode" to code,
+                    "guestUid" to uid,
+                    "hostUid" to hostUid,
+                    "fullBase64" to fullBase64,
+                    "width" to width.coerceIn(64, 4096).toLong(),
+                    "height" to height.coerceIn(64, 4096).toLong(),
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.update(
+                eventRef,
+                mapOf(
+                    "totalPhotosCount" to FieldValue.increment(1L),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            if (!skipGuestShotIncrement && currentShotsTaken < maxShots) {
+                batch.update(
+                    guestRef,
+                    mapOf(
+                        "shotsTaken" to FieldValue.increment(1L),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, photoPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun toggleLike(eventCode: String, photoId: String, shouldLike: Boolean): Result<Unit> {
+        val code = normalizeEventCode(eventCode)
+        val photoPath = "events/$code/photos/$photoId"
+        return try {
+            val uid = requireUserId()
+            val photoRef = db.collection("events").document(code)
+                .collection("photos").document(photoId)
+            val likeRef = photoRef.collection("likes").document(uid)
+            val userLikeRef = db.collection("users").document(uid)
+                .collection("eventLikes").document(photoId)
+
+            val existingLike = likeRef.get().await()
+            if (shouldLike && existingLike.exists()) return Result.success(Unit)
+            if (!shouldLike && !existingLike.exists()) return Result.success(Unit)
+
+            val batch = db.batch()
+            if (shouldLike) {
+                batch.set(
+                    likeRef,
+                    mapOf(
+                        "guestUid" to uid,
+                        "eventCode" to code,
+                        "photoId" to photoId,
+                        "createdAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                batch.set(
+                    userLikeRef,
+                    mapOf(
+                        "eventCode" to code,
+                        "photoId" to photoId,
+                        "createdAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                batch.update(
+                    photoRef,
+                    mapOf(
+                        "likeCount" to FieldValue.increment(1L),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            } else {
+                batch.delete(likeRef)
+                batch.delete(userLikeRef)
+                batch.update(
+                    photoRef,
+                    mapOf(
+                        "likeCount" to FieldValue.increment(-1L),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, photoPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun fetchFullResBase64(eventCode: String, photoId: String): Result<String> {
+        val code = normalizeEventCode(eventCode)
+        val path = "events/$code/photoPayloads/$photoId"
+        return try {
+            requireUserId()
+            val snap = db.collection("events").document(code)
+                .collection("photoPayloads").document(photoId)
+                .get()
+                .await()
+            val doc = snap.toObject(
+                PhotoPayloadDoc::class.java,
+                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+            )
+            if (doc != null && doc.fullBase64.isNotBlank()) {
+                Result.success(doc.fullBase64)
+            } else {
+                Result.failure(IllegalStateException("High-resolution film print not found"))
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateRevealSettings(
+        eventCode: String,
+        revealMode: RevealMode,
+        revealAtEpochMs: Long
+    ): Result<Unit> {
+        val code = normalizeEventCode(eventCode)
+        val path = "events/$code"
+        return try {
+            requireUserId()
+            db.collection("events").document(code)
+                .update(
+                    mapOf(
+                        "revealMode" to revealMode.name,
+                        "revealAtEpochMs" to if (revealMode == RevealMode.SCHEDULED) revealAtEpochMs.coerceAtLeast(0L) else 0L,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateEventCover(
+        eventCode: String,
+        coverBase64: String
+    ): Result<Unit> {
+        val code = normalizeEventCode(eventCode)
+        val path = "events/$code"
+        val safeCover = coverBase64.take(155_000)
+        return try {
+            val uid = requireUserId()
+            db.collection("events").document(code)
+                .update(
+                    mapOf(
+                        "coverBase64" to safeCover,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                .await()
+            runCatching {
+                db.collection("users").document(uid)
+                    .collection("joinedEvents").document(code)
+                    .update(
+                        mapOf(
+                            "coverBase64" to safeCover,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                    .await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun setPhotoHiddenByHost(
+        eventCode: String,
+        photoId: String,
+        hidden: Boolean
+    ): Result<Unit> {
+        val code = normalizeEventCode(eventCode)
+        val path = "events/$code/photos/$photoId"
+        return try {
+            requireUserId()
+            db.collection("events").document(code)
+                .collection("photos").document(photoId)
+                .update(
+                    mapOf(
+                        "hiddenByHost" to hidden,
+                        "feedKey" to if (hidden) "${code}_HIDDEN" else "${code}_VISIBLE",
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun fetchHostGuestCount(eventCode: String): Result<Int> {
+        val code = normalizeEventCode(eventCode)
+        val path = "events/$code/guests"
+        return try {
+            val uid = requireUserId()
+            val snap = db.collection("events").document(code)
+                .collection("guests")
+                .whereEqualTo("hostUid", uid)
+                .get()
+                .await()
+            Result.success(snap.size())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun fetchAllVisiblePhotosForExport(eventCode: String): Result<List<EventPhotoDoc>> {
+        val code = normalizeEventCode(eventCode)
+        val path = "events/$code/photos"
+        return try {
+            requireUserId()
+            val all = mutableListOf<EventPhotoDoc>()
+            var cursor: DocumentSnapshot? = null
+            while (true) {
+                var query = db.collection("events").document(code)
+                    .collection("photos")
+                    .whereEqualTo("feedKey", "${code}_VISIBLE")
+                if (cursor != null) {
+                    query = query.startAfter(cursor)
+                }
+                val snap = query.limit(40L).get().await()
+                val batchDocs = snap.toObjects(
+                    EventPhotoDoc::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                )
+                all.addAll(batchDocs)
+                if (snap.documents.size < 40) break
+                cursor = snap.documents.last()
+            }
+            Result.success(all)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, path)
+            Result.failure(e)
+        }
+    }
+
+    companion object {
+        private const val CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+
+        fun normalizeEventCode(raw: String): String =
+            raw.trim().uppercase(Locale.US).replace(Regex("[^A-Z0-9]"), "")
+
+        fun generateEventCode(): String {
+            return (1..6).map { CODE_CHARS.random() }.joinToString("")
+        }
+
+        fun generateSortablePhotoId(): String {
+            val invertedTs = (9_999_999_999_999L - System.currentTimeMillis()).coerceAtLeast(0L)
+            val suffix = (1..6).map { "abcdefghjkmnpqrstuvwxyz23456789".random() }.joinToString("")
+            return "${invertedTs.toString().padStart(13, '0')}_$suffix"
+        }
+
+        fun sha256Hex(input: String): String {
+            val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
+            return digest.joinToString("") { "%02x".format(it) }
+        }
+    }
+}
