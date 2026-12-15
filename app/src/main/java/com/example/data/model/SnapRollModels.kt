@@ -36,7 +36,12 @@ enum class RevealMode {
 enum class FlashMode(val label: String) {
     OFF("Off"),
     HARDWARE("Flash"),
-    SCREEN_FLASH("Screen")
+    SCREEN_FLASH("Screen");
+
+    companion object {
+        fun fromRaw(raw: String?): FlashMode =
+            entries.firstOrNull { it.name == raw } ?: OFF
+    }
 }
 
 enum class GalleryFilter(val label: String) {
@@ -147,6 +152,26 @@ data class UserEventLikeDoc(
     val eventCode: String = "",
     val photoId: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class UserPreferencesDoc(
+    @DocumentId val id: String = "settings",
+    val language: String = "en",
+    val themePreset: String = "OBSIDIAN_RUBY",
+    val customHue: Double = 348.0,
+    val useCustomHue: Boolean = false,
+    val glowIntensity: Double = 0.34,
+    val imageVeilAlpha: Double = 0.62,
+    val customBgBase64: String = "",
+    val defaultPreset: String = FilmPreset.RUBY_NOIR.name,
+    val defaultFlashMode: String = FlashMode.OFF.name,
+    val dateStampEnabled: Boolean = true,
+    val shutterSoundEnabled: Boolean = true,
+    val defaultNickname: String = "",
+    val lastEventCode: String = "",
+    @ServerTimestamp val updatedAt: Timestamp? = null
 )
 
 /**

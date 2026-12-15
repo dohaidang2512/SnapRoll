@@ -9,6 +9,7 @@ import com.example.data.model.JoinedEventRef
 import com.example.data.model.PhotoPayloadDoc
 import com.example.data.model.RevealMode
 import com.example.data.model.UserEventLikeDoc
+import com.example.data.model.UserPreferencesDoc
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
@@ -160,6 +161,83 @@ class SnapRollRepository(
                     throw error
                 }
         )
+    }
+
+    fun observeUserPreferences(userId: String): Flow<UserPreferencesDoc?> = flow {
+        val uid = requireUserId()
+        check(uid == userId) { "Signed-in user mismatch" }
+        val path = "users/$uid/preferences/settings"
+        emitAll(
+            db.collection("users").document(uid)
+                .collection("preferences").document("settings")
+                .snapshots()
+                .map { snapshot ->
+                    if (snapshot.exists()) {
+                        snapshot.toObject(
+                            UserPreferencesDoc::class.java,
+                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                        )
+                    } else null
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val ex = firestoreError ?: (error as? Exception)
+                    if (ex != null && auth.currentUser?.uid == uid) {
+                        handleFirestoreError(ex, OperationType.GET, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    suspend fun saveUserPreferences(userId: String, prefs: UserPreferencesDoc): Result<Unit> {
+        val path = "users/$userId/preferences/settings"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId) { "Signed-in user mismatch" }
+            val safeLang = if (prefs.language == "vi") "vi" else "en"
+            val allowedThemePresets = setOf(
+                "OBSIDIAN_RUBY", "MIDNIGHT_GOLD", "EMERALD_FUJI",
+                "COBALT_NIGHT", "VELVET_PLUM", "MONOCHROME_NOIR"
+            )
+            val safeThemePreset = if (prefs.themePreset in allowedThemePresets) prefs.themePreset else "OBSIDIAN_RUBY"
+            val allowedFilmPresets = setOf("NO_FILTER", "WARM_GOLD", "CRISP_FUJI", "BW_RETRO", "RUBY_NOIR")
+            val safeFilmPreset = if (prefs.defaultPreset in allowedFilmPresets) prefs.defaultPreset else "RUBY_NOIR"
+            val allowedFlashModes = setOf("OFF", "HARDWARE", "SCREEN_FLASH")
+            val safeFlashMode = if (prefs.defaultFlashMode in allowedFlashModes) prefs.defaultFlashMode else "OFF"
+            val safeLastCode = normalizeEventCode(prefs.lastEventCode).let {
+                if (it.matches(Regex("^[A-Z0-9]{4,12}$"))) it else ""
+            }
+            val payload = mapOf(
+                "language" to safeLang,
+                "themePreset" to safeThemePreset,
+                "customHue" to prefs.customHue.coerceIn(0.0, 360.0),
+                "useCustomHue" to prefs.useCustomHue,
+                "glowIntensity" to prefs.glowIntensity.coerceIn(0.05, 0.85),
+                "imageVeilAlpha" to prefs.imageVeilAlpha.coerceIn(0.25, 0.92),
+                "customBgBase64" to prefs.customBgBase64.take(155_000),
+                "defaultPreset" to safeFilmPreset,
+                "defaultFlashMode" to safeFlashMode,
+                "dateStampEnabled" to prefs.dateStampEnabled,
+                "shutterSoundEnabled" to prefs.shutterSoundEnabled,
+                "defaultNickname" to prefs.defaultNickname.trim().take(30),
+                "lastEventCode" to safeLastCode,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            db.collection("users").document(uid)
+                .collection("preferences").document("settings")
+                .set(payload)
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
     }
 
     suspend fun createEvent(

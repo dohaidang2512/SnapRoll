@@ -111,6 +111,23 @@ service cloud.firestore {
              data.createdAt is timestamp && data.createdAt <= request.time;
     }
 
+    function isValidUserPreferences(data) {
+      return data.language in ['en', 'vi'] &&
+             data.themePreset in ['OBSIDIAN_RUBY', 'MIDNIGHT_GOLD', 'EMERALD_FUJI', 'COBALT_NIGHT', 'VELVET_PLUM', 'MONOCHROME_NOIR'] &&
+             data.customHue is number && data.customHue >= 0 && data.customHue <= 360 &&
+             data.useCustomHue is bool &&
+             data.glowIntensity is number && data.glowIntensity >= 0.05 && data.glowIntensity <= 0.85 &&
+             data.imageVeilAlpha is number && data.imageVeilAlpha >= 0.25 && data.imageVeilAlpha <= 0.92 &&
+             (!('customBgBase64' in data) || (data.customBgBase64 is string && data.customBgBase64.size() <= 160000)) &&
+             data.defaultPreset in ['NO_FILTER', 'WARM_GOLD', 'CRISP_FUJI', 'BW_RETRO', 'RUBY_NOIR'] &&
+             data.defaultFlashMode in ['OFF', 'HARDWARE', 'SCREEN_FLASH'] &&
+             data.dateStampEnabled is bool &&
+             data.shutterSoundEnabled is bool &&
+             data.defaultNickname is string && data.defaultNickname.size() <= 30 &&
+             data.lastEventCode is string && (data.lastEventCode == '' || isValidEventCode(data.lastEventCode)) &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
     // --- 1. Events Collection ---
     match /events/{eventCode} {
       // Capability access: guests look up a specific event by code; listing all events is forbidden.
@@ -383,6 +400,31 @@ service cloud.firestore {
       allow update: if false;
 
       allow delete: if isSignedIn() && isValidId(userId) && isValidId(photoId) && request.auth.uid == userId;
+    }
+
+    match /users/{userId}/preferences/{prefId} {
+      allow get: if isSignedIn() && isValidId(userId) && prefId == 'settings' && request.auth.uid == userId;
+      allow list: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+
+      allow create, update: if isSignedIn() &&
+                               isValidId(userId) &&
+                               prefId == 'settings' &&
+                               request.auth.uid == userId &&
+                               incoming().keys().hasAll([
+                                 'language', 'themePreset', 'customHue', 'useCustomHue',
+                                 'glowIntensity', 'imageVeilAlpha', 'defaultPreset',
+                                 'defaultFlashMode', 'dateStampEnabled', 'shutterSoundEnabled',
+                                 'defaultNickname', 'lastEventCode', 'updatedAt'
+                               ]) &&
+                               incoming().keys().hasOnly([
+                                 'language', 'themePreset', 'customHue', 'useCustomHue',
+                                 'glowIntensity', 'imageVeilAlpha', 'customBgBase64',
+                                 'defaultPreset', 'defaultFlashMode', 'dateStampEnabled',
+                                 'shutterSoundEnabled', 'defaultNickname', 'lastEventCode', 'updatedAt'
+                               ]) &&
+                               isValidUserPreferences(incoming());
+
+      allow delete: if isSignedIn() && isValidId(userId) && prefId == 'settings' && request.auth.uid == userId;
     }
   }
 }

@@ -479,3 +479,69 @@ test("Host can upload event start coverBase64 and guest can upload NO_FILTER sho
   await assertSucceeds(batch.commit());
 });
 
+test("User can save and read own preferences, while cross-user and invalid payloads are blocked", async () => {
+  const hostDb = testEnv.authenticatedContext(HOST_UID).firestore();
+  const guestDb = testEnv.authenticatedContext(GUEST_UID).firestore();
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+
+  const validPrefs = {
+    language: "vi",
+    themePreset: "MIDNIGHT_GOLD",
+    customHue: 38,
+    useCustomHue: false,
+    glowIntensity: 0.42,
+    imageVeilAlpha: 0.62,
+    customBgBase64: "",
+    defaultPreset: "WARM_GOLD",
+    defaultFlashMode: "SCREEN_FLASH",
+    dateStampEnabled: true,
+    shutterSoundEnabled: false,
+    defaultNickname: "Alice",
+    lastEventCode: EVENT_CODE,
+    updatedAt: pastDate(1000),
+  };
+
+  // Owner can save and read own settings doc
+  await assertSucceeds(
+    hostDb.collection("users").doc(HOST_UID).collection("preferences").doc("settings").set(validPrefs)
+  );
+  await assertSucceeds(
+    hostDb.collection("users").doc(HOST_UID).collection("preferences").doc("settings").get()
+  );
+
+  // Unauthenticated and cross-user reads/writes are blocked
+  await assertFails(
+    unauthDb.collection("users").doc(HOST_UID).collection("preferences").doc("settings").get()
+  );
+  await assertFails(
+    guestDb.collection("users").doc(HOST_UID).collection("preferences").doc("settings").get()
+  );
+  await assertFails(
+    guestDb.collection("users").doc(HOST_UID).collection("preferences").doc("settings").set(validPrefs)
+  );
+
+  // Invalid docId, invalid enum, out-of-range glow, and future timestamp are blocked
+  await assertFails(
+    hostDb.collection("users").doc(HOST_UID).collection("preferences").doc("other").set(validPrefs)
+  );
+  await assertFails(
+    hostDb.collection("users").doc(HOST_UID).collection("preferences").doc("settings").set({
+      ...validPrefs,
+      language: "fr",
+    })
+  );
+  await assertFails(
+    hostDb.collection("users").doc(HOST_UID).collection("preferences").doc("settings").set({
+      ...validPrefs,
+      glowIntensity: 2.0,
+    })
+  );
+  await assertFails(
+    hostDb.collection("users").doc(HOST_UID).collection("preferences").doc("settings").set({
+      ...validPrefs,
+      updatedAt: new Date(Date.now() + 60000),
+    })
+  );
+});
+
+

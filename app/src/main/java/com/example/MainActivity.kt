@@ -58,6 +58,7 @@ import com.example.ui.screens.SharedGalleryScreen
 import com.example.ui.screens.ThemeAndLanguageSheet
 import com.example.ui.theme.BackgroundThemeConfig
 import com.example.ui.theme.BackgroundThemePrefs
+import com.example.ui.theme.BackgroundThemePreset
 import com.example.ui.theme.GraphiteElevated
 import com.example.ui.theme.PureFrost
 import com.example.ui.theme.SnapRollTheme
@@ -84,14 +85,23 @@ class MainActivity : ComponentActivity() {
             var backgroundTheme by remember { mutableStateOf(BackgroundThemePrefs.load(context)) }
             var appLanguage by remember { mutableStateOf(LanguagePrefs.load(context)) }
             var showAppearanceSheet by remember { mutableStateOf(false) }
+            var appearanceUserEditToken by remember { mutableIntStateOf(0) }
 
-            val updateTheme: (BackgroundThemeConfig) -> Unit = { updated ->
+            val applyThemeLocalOnly: (BackgroundThemeConfig) -> Unit = { updated ->
                 backgroundTheme = updated
                 BackgroundThemePrefs.save(context, updated)
             }
-            val updateLanguage: (AppLanguage) -> Unit = { lang ->
+            val applyLanguageLocalOnly: (AppLanguage) -> Unit = { lang ->
                 appLanguage = lang
                 LanguagePrefs.save(context, lang)
+            }
+            val updateTheme: (BackgroundThemeConfig) -> Unit = { updated ->
+                applyThemeLocalOnly(updated)
+                appearanceUserEditToken++
+            }
+            val updateLanguage: (AppLanguage) -> Unit = { lang ->
+                applyLanguageLocalOnly(lang)
+                appearanceUserEditToken++
             }
             val toggleLanguage: () -> Unit = {
                 val next = if (appLanguage == AppLanguage.ENGLISH) AppLanguage.VIETNAMESE else AppLanguage.ENGLISH
@@ -104,6 +114,10 @@ class MainActivity : ComponentActivity() {
             ) {
                 SnapRollRoot(
                     backgroundTheme = backgroundTheme,
+                    appLanguage = appLanguage,
+                    appearanceUserEditToken = appearanceUserEditToken,
+                    onApplyCloudTheme = applyThemeLocalOnly,
+                    onApplyCloudLanguage = applyLanguageLocalOnly,
                     onToggleLanguage = toggleLanguage,
                     onOpenAppearance = { showAppearanceSheet = true }
                 )
@@ -125,6 +139,10 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun SnapRollRoot(
     backgroundTheme: BackgroundThemeConfig,
+    appLanguage: AppLanguage,
+    appearanceUserEditToken: Int,
+    onApplyCloudTheme: (BackgroundThemeConfig) -> Unit,
+    onApplyCloudLanguage: (AppLanguage) -> Unit,
     onToggleLanguage: () -> Unit,
     onOpenAppearance: () -> Unit
 ) {
@@ -152,6 +170,10 @@ fun SnapRollRoot(
                 currentUserId = user.uid,
                 currentUserDisplayName = user.displayName ?: user.email?.substringBefore("@") ?: "Guest",
                 backgroundTheme = backgroundTheme,
+                appLanguage = appLanguage,
+                appearanceUserEditToken = appearanceUserEditToken,
+                onApplyCloudTheme = onApplyCloudTheme,
+                onApplyCloudLanguage = onApplyCloudLanguage,
                 onToggleLanguage = onToggleLanguage,
                 onOpenAppearance = onOpenAppearance
             )
@@ -164,6 +186,10 @@ private fun SnapRollAuthenticatedApp(
     currentUserId: String,
     currentUserDisplayName: String,
     backgroundTheme: BackgroundThemeConfig,
+    appLanguage: AppLanguage,
+    appearanceUserEditToken: Int,
+    onApplyCloudTheme: (BackgroundThemeConfig) -> Unit,
+    onApplyCloudLanguage: (AppLanguage) -> Unit,
     onToggleLanguage: () -> Unit,
     onOpenAppearance: () -> Unit
 ) {
@@ -206,6 +232,44 @@ private fun SnapRollAuthenticatedApp(
     LaunchedEffect(backgroundTheme) {
         val accentHex = String.format("#%06X", 0xFFFFFF and backgroundTheme.resolvedAccent().toArgb())
         viewModel.updateThemeAccentHex(accentHex)
+    }
+
+    // Push user-initiated theme/language edits to Firestore preferences
+    LaunchedEffect(appearanceUserEditToken) {
+        if (appearanceUserEditToken > 0) {
+            viewModel.syncAppearancePreferences(backgroundTheme, appLanguage)
+        }
+    }
+
+    val cloudPreferences by viewModel.cloudPreferences.collectAsStateWithLifecycle()
+    val savedNickname by viewModel.savedNickname.collectAsStateWithLifecycle()
+    var lastAppliedRemotePrefTs by remember(currentUserId) { mutableStateOf(0L) }
+
+    // Apply incoming cloud theme & language preferences synced from other devices or Web
+    LaunchedEffect(cloudPreferences) {
+        val remote = cloudPreferences ?: return@LaunchedEffect
+        val ts = remote.updatedAt?.toDate()?.time ?: 1L
+        if (ts <= lastAppliedRemotePrefTs) return@LaunchedEffect
+        lastAppliedRemotePrefTs = ts
+
+        val remoteLang = AppLanguage.fromCode(remote.language)
+        if (remoteLang != appLanguage) {
+            onApplyCloudLanguage(remoteLang)
+        }
+        val bgPath = if (remote.customBgBase64.isNotBlank()) {
+            BackgroundThemePrefs.saveCustomBackgroundFromBase64(context, remote.customBgBase64)
+        } else {
+            null
+        }
+        val mergedTheme = BackgroundThemeConfig(
+            preset = BackgroundThemePreset.fromName(remote.themePreset),
+            customHue = remote.customHue.toFloat().coerceIn(0f, 360f),
+            useCustomHue = remote.useCustomHue,
+            glowIntensity = remote.glowIntensity.toFloat().coerceIn(0.05f, 0.85f),
+            customImagePath = bgPath,
+            imageVeilAlpha = remote.imageVeilAlpha.toFloat().coerceIn(0.25f, 0.92f)
+        )
+        onApplyCloudTheme(mergedTheme)
     }
 
     val joinedEventsState by viewModel.joinedEventsState.collectAsStateWithLifecycle()
@@ -269,7 +333,7 @@ private fun SnapRollAuthenticatedApp(
     Box(modifier = Modifier.fillMaxSize()) {
         if (activeEventCode == null) {
             EventHubScreen(
-                userDisplayName = currentUserDisplayName,
+                userDisplayName = savedNickname.ifBlank { currentUserDisplayName },
                 joinedEventsState = joinedEventsState,
                 unsyncedCount = unsyncedShots.size,
                 isOnline = isOnline,

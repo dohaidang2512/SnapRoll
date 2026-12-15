@@ -21,7 +21,12 @@ import com.example.data.model.GuestRollDoc
 import com.example.data.model.JoinedEventRef
 import com.example.data.model.RevealMode
 import com.example.data.model.UiState
+import com.example.data.model.UserPreferencesDoc
 import com.example.data.remote.SnapRollRepository
+import com.example.ui.i18n.AppLanguage
+import com.example.ui.i18n.LanguagePrefs
+import com.example.ui.theme.BackgroundThemeConfig
+import com.example.ui.theme.BackgroundThemePrefs
 import com.example.data.sync.UploadQueueManager
 import com.example.media.ExportManager
 import com.example.media.ExportProgress
@@ -164,6 +169,22 @@ class SnapRollViewModel(
                 initialValue = emptySet()
             )
 
+    val cloudPreferences: StateFlow<UserPreferencesDoc?> =
+        repository.observeUserPreferences(currentUserId)
+            .catch { error ->
+                val firestoreError = generateSequence(error) { it.cause }
+                    .filterIsInstance<FirebaseFirestoreException>()
+                    .firstOrNull()
+                if (firestoreError == null && error is CancellationException) throw error
+                Log.w(TAG, "Error observing user preferences", firestoreError ?: error)
+                emit(null)
+            }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(5_000L),
+                initialValue = null
+            )
+
     val unsyncedShots: StateFlow<List<PendingShotEntity>> =
         pendingShotDao.observeUnsyncedForUser(currentUserId)
             .stateIn(
@@ -190,8 +211,17 @@ class SnapRollViewModel(
     private val _activeTab = MutableStateFlow(ActiveTab.CAMERA)
     val activeTab: StateFlow<ActiveTab> = _activeTab.asStateFlow()
 
-    private val _cameraControls = MutableStateFlow(CameraControlsState())
+    private val _cameraControls = MutableStateFlow(loadLocalCameraControls())
     val cameraControls: StateFlow<CameraControlsState> = _cameraControls.asStateFlow()
+
+    private val _savedNickname = MutableStateFlow(loadSavedNickname())
+    val savedNickname: StateFlow<String> = _savedNickname.asStateFlow()
+
+    private var prefSyncJob: Job? = null
+    private var lastAppliedCloudPrefTimestampMs: Long = 0L
+    private var cachedThemeConfig: BackgroundThemeConfig = BackgroundThemePrefs.load(appContext)
+    private var cachedLanguage: AppLanguage = LanguagePrefs.load(appContext)
+    private var cachedLastEventCode: String = loadSavedLastEventCode()
 
     private val _galleryState = MutableStateFlow(GalleryUiState())
     val galleryState: StateFlow<GalleryUiState> = _galleryState.asStateFlow()
@@ -344,12 +374,41 @@ class SnapRollViewModel(
 
     init {
         uploadQueueManager.start()
+        viewModelScope.launch {
+            cloudPreferences.collect { remote ->
+                if (remote == null) return@collect
+                val remoteTs = remote.updatedAt?.toDate()?.time ?: 1L
+                if (remoteTs <= lastAppliedCloudPrefTimestampMs) return@collect
+                lastAppliedCloudPrefTimestampMs = remoteTs
+
+                val remotePreset = FilmPreset.fromRaw(remote.defaultPreset)
+                val remoteFlash = FlashMode.fromRaw(remote.defaultFlashMode)
+                _cameraControls.update { cur ->
+                    cur.copy(
+                        preset = remotePreset,
+                        flashMode = remoteFlash,
+                        dateStampEnabled = remote.dateStampEnabled,
+                        shutterSoundEnabled = remote.shutterSoundEnabled
+                    )
+                }
+                persistLocalCameraControls(_cameraControls.value)
+                if (remote.defaultNickname.isNotBlank()) {
+                    _savedNickname.value = remote.defaultNickname.take(30)
+                    saveLocalString(KEY_SAVED_NICKNAME, _savedNickname.value)
+                }
+                if (remote.lastEventCode.isNotBlank()) {
+                    cachedLastEventCode = remote.lastEventCode
+                    saveLocalString(KEY_LAST_EVENT_CODE, remote.lastEventCode)
+                }
+            }
+        }
     }
 
     override fun onCleared() {
         super.onCleared()
         guestWebServer.stop()
         uploadQueueManager.stop()
+        prefSyncJob?.cancel()
         eventObserverJob?.cancel()
         guestObserverJob?.cancel()
         localShotsJob?.cancel()
@@ -357,6 +416,80 @@ class SnapRollViewModel(
 
     fun updateThemeAccentHex(hex: String) {
         currentAccentHex = hex
+    }
+
+    fun syncAppearancePreferences(themeConfig: BackgroundThemeConfig, language: AppLanguage) {
+        cachedThemeConfig = themeConfig
+        cachedLanguage = language
+        scheduleCloudPreferenceSync()
+    }
+
+    private fun loadLocalCameraControls(): CameraControlsState {
+        val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return CameraControlsState(
+            preset = FilmPreset.fromRaw(prefs.getString(KEY_CAM_PRESET, FilmPreset.RUBY_NOIR.name)),
+            flashMode = FlashMode.fromRaw(prefs.getString(KEY_CAM_FLASH, FlashMode.OFF.name)),
+            dateStampEnabled = prefs.getBoolean(KEY_CAM_DATE_STAMP, true),
+            shutterSoundEnabled = prefs.getBoolean(KEY_CAM_SOUND, true)
+        )
+    }
+
+    private fun persistLocalCameraControls(state: CameraControlsState) {
+        appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_CAM_PRESET, state.preset.name)
+            .putString(KEY_CAM_FLASH, state.flashMode.name)
+            .putBoolean(KEY_CAM_DATE_STAMP, state.dateStampEnabled)
+            .putBoolean(KEY_CAM_SOUND, state.shutterSoundEnabled)
+            .apply()
+    }
+
+    private fun loadSavedNickname(): String {
+        val saved = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_SAVED_NICKNAME, "")
+            .orEmpty()
+        return saved.ifBlank {
+            currentUserDisplayName.substringBefore(" ").take(24).ifBlank { "Guest" }
+        }
+    }
+
+    private fun loadSavedLastEventCode(): String {
+        return appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_LAST_EVENT_CODE, "")
+            .orEmpty()
+    }
+
+    private fun saveLocalString(key: String, value: String) {
+        appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(key, value)
+            .apply()
+    }
+
+    private fun scheduleCloudPreferenceSync() {
+        prefSyncJob?.cancel()
+        prefSyncJob = viewModelScope.launch {
+            delay(450L)
+            val controls = _cameraControls.value
+            val bgBase64 = BackgroundThemePrefs.encodeCustomBackgroundBase64(cachedThemeConfig.customImagePath)
+            val doc = UserPreferencesDoc(
+                language = cachedLanguage.code,
+                themePreset = cachedThemeConfig.preset.name,
+                customHue = cachedThemeConfig.customHue.toDouble(),
+                useCustomHue = cachedThemeConfig.useCustomHue,
+                glowIntensity = cachedThemeConfig.glowIntensity.toDouble(),
+                imageVeilAlpha = cachedThemeConfig.imageVeilAlpha.toDouble(),
+                customBgBase64 = bgBase64,
+                defaultPreset = controls.preset.name,
+                defaultFlashMode = controls.flashMode.name,
+                dateStampEnabled = controls.dateStampEnabled,
+                shutterSoundEnabled = controls.shutterSoundEnabled,
+                defaultNickname = _savedNickname.value.take(30),
+                lastEventCode = cachedLastEventCode
+            )
+            lastAppliedCloudPrefTimestampMs = System.currentTimeMillis() + 1500L
+            repository.saveUserPreferences(currentUserId, doc)
+        }
     }
 
     fun ensureWebServerStarted() {
@@ -420,6 +553,11 @@ class SnapRollViewModel(
             _hubBusy.value = false
             result.fold(
                 onSuccess = { event ->
+                    val cleanNick = hostNickname.trim().take(30)
+                    if (cleanNick.isNotBlank()) {
+                        _savedNickname.value = cleanNick
+                        saveLocalString(KEY_SAVED_NICKNAME, cleanNick)
+                    }
                     enterEvent(event.eventCode)
                     _snackbarMessage.value = "Event ${event.eventCode} ready — share your pass!"
                     onCreated()
@@ -462,6 +600,11 @@ class SnapRollViewModel(
             _hubBusy.value = false
             result.fold(
                 onSuccess = { event ->
+                    val cleanNick = nicknameRaw.trim().take(30)
+                    if (cleanNick.isNotBlank()) {
+                        _savedNickname.value = cleanNick
+                        saveLocalString(KEY_SAVED_NICKNAME, cleanNick)
+                    }
                     enterEvent(event.eventCode)
                     onJoined()
                 },
@@ -475,6 +618,9 @@ class SnapRollViewModel(
     fun enterEvent(eventCode: String) {
         val code = SnapRollRepository.normalizeEventCode(eventCode)
         _activeEventCode.value = code
+        cachedLastEventCode = code
+        saveLocalString(KEY_LAST_EVENT_CODE, code)
+        scheduleCloudPreferenceSync()
         _activeTab.value = ActiveTab.CAMERA
         _hostConsoleState.value = HostConsoleState()
         _lightboxState.value = LightboxState()
@@ -557,6 +703,8 @@ class SnapRollViewModel(
     // --- Camera Controls ---
     fun selectPreset(preset: FilmPreset) {
         _cameraControls.update { it.copy(preset = preset) }
+        persistLocalCameraControls(_cameraControls.value)
+        scheduleCloudPreferenceSync()
     }
 
     fun cycleFlashMode() {
@@ -568,14 +716,20 @@ class SnapRollViewModel(
             }
             state.copy(flashMode = next)
         }
+        persistLocalCameraControls(_cameraControls.value)
+        scheduleCloudPreferenceSync()
     }
 
     fun toggleDateStamp() {
         _cameraControls.update { it.copy(dateStampEnabled = !it.dateStampEnabled) }
+        persistLocalCameraControls(_cameraControls.value)
+        scheduleCloudPreferenceSync()
     }
 
     fun toggleShutterSound() {
         _cameraControls.update { it.copy(shutterSoundEnabled = !it.shutterSoundEnabled) }
+        persistLocalCameraControls(_cameraControls.value)
+        scheduleCloudPreferenceSync()
     }
 
     fun flipCamera() {
@@ -1163,6 +1317,12 @@ class SnapRollViewModel(
         const val TAG = "SnapRollVM"
         const val PREFS_NAME = "snaproll_settings"
         const val KEY_PUBLIC_WEB_URL = "public_web_base_url"
+        const val KEY_CAM_PRESET = "pref_cam_preset"
+        const val KEY_CAM_FLASH = "pref_cam_flash"
+        const val KEY_CAM_DATE_STAMP = "pref_cam_date_stamp"
+        const val KEY_CAM_SOUND = "pref_cam_sound"
+        const val KEY_SAVED_NICKNAME = "pref_saved_nickname"
+        const val KEY_LAST_EVENT_CODE = "pref_last_event_code"
         const val DEFAULT_PUBLIC_WEB_URL = "https://gen-lang-client-0551619199.web.app"
     }
 }

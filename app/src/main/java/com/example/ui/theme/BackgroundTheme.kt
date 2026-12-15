@@ -188,6 +188,57 @@ object BackgroundThemePrefs {
                 null
             }
         }
+
+    suspend fun encodeCustomBackgroundBase64(path: String?): String =
+        withContext(Dispatchers.IO) {
+            if (path.isNullOrBlank()) return@withContext ""
+            try {
+                val file = File(path)
+                if (!file.exists()) return@withContext ""
+                val decoded = BitmapFactory.decodeFile(file.absolutePath) ?: return@withContext ""
+                val maxEdge = 640
+                val scale = minOf(1f, maxEdge.toFloat() / maxOf(decoded.width, decoded.height).toFloat())
+                val scaled = if (scale < 0.99f) {
+                    Bitmap.createScaledBitmap(
+                        decoded,
+                        (decoded.width * scale).toInt().coerceAtLeast(64),
+                        (decoded.height * scale).toInt().coerceAtLeast(64),
+                        true
+                    ).also { decoded.recycle() }
+                } else decoded
+                val baos = java.io.ByteArrayOutputStream()
+                var quality = 72
+                var encoded = ""
+                while (quality >= 30) {
+                    baos.reset()
+                    scaled.compress(Bitmap.CompressFormat.JPEG, quality, baos)
+                    val b64 = android.util.Base64.encodeToString(baos.toByteArray(), android.util.Base64.NO_WRAP)
+                    if (b64.length <= 150_000) {
+                        encoded = b64
+                        break
+                    }
+                    quality -= 14
+                }
+                scaled.recycle()
+                encoded
+            } catch (_: Exception) {
+                ""
+            }
+        }
+
+    suspend fun saveCustomBackgroundFromBase64(context: Context, base64: String): String? =
+        withContext(Dispatchers.IO) {
+            if (base64.isBlank()) return@withContext null
+            try {
+                val raw = base64.substringAfter("base64,", base64)
+                val bytes = android.util.Base64.decode(raw, android.util.Base64.DEFAULT)
+                val targetFile = File(context.filesDir, "snaproll_custom_bg.jpg")
+                targetFile.writeBytes(bytes)
+                if (targetFile.exists()) targetFile.absolutePath else null
+            } catch (_: Exception) {
+                null
+            }
+        }
 }
 
 @Composable

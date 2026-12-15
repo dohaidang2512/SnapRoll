@@ -137,6 +137,42 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["eventCode", "photoId", "createdAt"]
+    },
+    "UserPreferencesDoc": {
+      "title": "UserPreferencesDoc",
+      "description": "Cloud-synced user preferences and active event progress keyed at /users/{userId}/preferences/settings",
+      "type": "object",
+      "properties": {
+        "language": { "type": "string", "enum": ["en", "vi"] },
+        "themePreset": { "type": "string", "enum": ["OBSIDIAN_RUBY", "MIDNIGHT_GOLD", "EMERALD_FUJI", "COBALT_NIGHT", "VELVET_PLUM", "MONOCHROME_NOIR"] },
+        "customHue": { "type": "number" },
+        "useCustomHue": { "type": "boolean" },
+        "glowIntensity": { "type": "number" },
+        "imageVeilAlpha": { "type": "number" },
+        "customBgBase64": { "type": "string", "description": "Optional compressed Base64 JPEG custom background photo" },
+        "defaultPreset": { "type": "string", "enum": ["NO_FILTER", "WARM_GOLD", "CRISP_FUJI", "BW_RETRO", "RUBY_NOIR"] },
+        "defaultFlashMode": { "type": "string", "enum": ["OFF", "HARDWARE", "SCREEN_FLASH"] },
+        "dateStampEnabled": { "type": "boolean" },
+        "shutterSoundEnabled": { "type": "boolean" },
+        "defaultNickname": { "type": "string" },
+        "lastEventCode": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp written with FieldValue.serverTimestamp()" }
+      },
+      "required": [
+        "language",
+        "themePreset",
+        "customHue",
+        "useCustomHue",
+        "glowIntensity",
+        "imageVeilAlpha",
+        "defaultPreset",
+        "defaultFlashMode",
+        "dateStampEnabled",
+        "shutterSoundEnabled",
+        "defaultNickname",
+        "lastEventCode",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -167,6 +203,10 @@
     "/users/{userId}/eventLikes/{photoId}": {
       "schema": { "$ref": "#/entities/UserEventLikeDoc" },
       "description": "Per-user liked photo index for instant gallery heart state"
+    },
+    "/users/{userId}/preferences/{prefId}": {
+      "schema": { "$ref": "#/entities/UserPreferencesDoc" },
+      "description": "Per-user synced theme, language, camera settings, and last active event progress"
     }
   }
 }
