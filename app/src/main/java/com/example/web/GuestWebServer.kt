@@ -152,6 +152,10 @@ class GuestWebServer(
                         writeResponse(output, 200, "OK", "text/html; charset=utf-8", cachedHtmlBytes)
                     }
 
+                    method == "GET" && path.startsWith("/_vercel/") -> {
+                        writeResponse(output, 200, "OK", "application/javascript; charset=utf-8", ByteArray(0))
+                    }
+
                     method == "GET" && path == "/api/event" -> {
                         val event = activeEventProvider()
                         if (event == null) {

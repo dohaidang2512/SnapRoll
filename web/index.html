@@ -8,6 +8,11 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%23070709'/%3E%3Ccircle cx='32' cy='34' r='16' fill='none' stroke='%23E11D48' stroke-width='5'/%3E%3Ccircle cx='32' cy='34' r='7' fill='%23FF2E54'/%3E%3Crect x='42' y='13' width='10' height='5' rx='2.5' fill='%23FF9F1C'/%3E%3C/svg%3E" />
   <title>SnapRoll — 35mm Disposable Event Camera</title>
+  <!-- Vercel Web Analytics -->
+  <script>
+    window.va = window.va || function () { (window.vaq = window.vaq || []).push(arguments); };
+  </script>
+  <script defer src="/_vercel/insights/script.js"></script>
   <style>
     :root {
       --bg-top: #16090D;
@@ -1702,6 +1707,18 @@
       toastTimer = setTimeout(() => el.classList.remove("show"), 3200);
     }
 
+    function trackAnalytics(name, data) {
+      try {
+        if (typeof window.va === "function") {
+          if (data && Object.keys(data).length) {
+            window.va("event", { name, data });
+          } else {
+            window.va("event", { name });
+          }
+        }
+      } catch (_) {}
+    }
+
     function normalizeCode(raw) {
       return String(raw || "").trim().toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 12);
     }
@@ -2536,6 +2553,7 @@
           renderHub();
         }
         showToast(isHost ? t().deletedRollToast(code) : t().removedRollToast(code));
+        trackAnalytics("event_deleted", { role: isHost ? "host" : "guest" });
       } catch (err) {
         console.error("Delete event roll failed:", err);
         showToast(err?.message || "Could not delete event roll");
@@ -2635,6 +2653,7 @@
         renderCreateCoverPreview();
         await enterEvent(code, hostName);
         showToast(`Event ${code} ready!`);
+        trackAnalytics("event_created", { maxShots, revealMode });
       } catch (err) {
         console.error(err);
         showToast(err?.message || "Failed to create event");
@@ -2727,6 +2746,7 @@
           saveLocalEvents();
         }
         await enterEvent(code, nick);
+        trackAnalytics("event_joined", { mode: state.user ? "cloud" : (state.lanMode ? "lan" : "local") });
       } catch (err) {
         console.error(err);
         showToast(err?.message || "Could not join event");
@@ -3211,6 +3231,7 @@
       state.localShots.unshift(shot);
       await idbPutShot(shot);
       showToast(t().shotCaptured(nextNum, maxShots));
+      trackAnalytics("photo_captured", { preset: state.prefs.defaultPreset });
       updateCameraHud();
       if (state.user || state.lanMode) flushUploadQueue();
     }
@@ -3776,8 +3797,10 @@
         const zipBlob = buildZipBlob(zipEntries);
         triggerBlobDownload(zipBlob, `SnapRoll_${code}_${zipEntries.length}_photos.zip`);
         showToast(t().zipReady(zipEntries.length));
+        trackAnalytics("photos_exported", { format: "zip", count: zipEntries.length });
       } else {
         showToast(t().savedPhotos(total));
+        trackAnalytics("photos_exported", { format: "jpg", count: total });
       }
       setDownloadProgress(null, 0, 0);
     }

@@ -16,7 +16,7 @@
       "destination": "https://gen-lang-client-0551619199.firebaseapp.com/__/firebase/init.json"
     },
     {
-      "source": "/((?!api/|__/).*)",
+      "source": "/((?!api/|__/|_vercel/).*)",
       "destination": "/index.html"
     }
   ],
