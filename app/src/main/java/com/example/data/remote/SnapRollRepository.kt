@@ -463,6 +463,86 @@ class SnapRollRepository(
         }
     }
 
+    fun observeGalleryPhotos(
+        eventCode: String,
+        onlyMyRoll: Boolean,
+        limitCount: Long = 30L
+    ): Flow<GalleryPageResult> = flow {
+        val uid = requireUserId()
+        val code = normalizeEventCode(eventCode)
+        val path = "events/$code/photos"
+        val collection = db.collection("events").document(code).collection("photos")
+        val query = if (onlyMyRoll) {
+            collection.whereEqualTo("guestUid", uid).limit(limitCount.coerceIn(10L, 200L))
+        } else {
+            collection.whereEqualTo("feedKey", "${code}_VISIBLE").limit(limitCount.coerceIn(10L, 200L))
+        }
+        emitAll(
+            query.snapshots()
+                .map { snap ->
+                    val docs = snap.documents
+                    val photos = snap.toObjects(
+                        EventPhotoDoc::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                    GalleryPageResult(
+                        photos = photos,
+                        lastSnapshot = docs.lastOrNull(),
+                        hasMore = docs.size.toLong() >= limitCount.coerceIn(10L, 200L)
+                    )
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val ex = firestoreError ?: (error as? Exception)
+                    if (ex != null && auth.currentUser?.uid == uid) {
+                        handleFirestoreError(ex, OperationType.LIST, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    suspend fun ensureGuestMembership(eventCode: String, nicknameRaw: String): Result<Unit> {
+        val code = normalizeEventCode(eventCode)
+        val path = "events/$code/guests"
+        return try {
+            val uid = requireUserId()
+            val eventRef = db.collection("events").document(code)
+            val guestRef = eventRef.collection("guests").document(uid)
+            val guestSnap = guestRef.get().await()
+            if (guestSnap.exists()) return Result.success(Unit)
+
+            val eventSnap = eventRef.get().await()
+            if (!eventSnap.exists()) return Result.failure(IllegalArgumentException("Event $code not found"))
+            val hostUid = eventSnap.getString("hostUid").orEmpty()
+            val maxShots = (eventSnap.getLong("maxShotsPerGuest") ?: 27L).coerceIn(1L, 100L)
+            val nickname = nicknameRaw.trim().take(30).ifBlank { "Guest" }
+            if (hostUid.isBlank()) return Result.failure(IllegalStateException("Invalid event host"))
+
+            guestRef.set(
+                mapOf(
+                    "guestUid" to uid,
+                    "eventCode" to code,
+                    "hostUid" to hostUid,
+                    "nickname" to nickname,
+                    "shotsTaken" to 0L,
+                    "maxShots" to maxShots,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
     suspend fun uploadProcessedShot(
         photoId: String,
         eventCode: String,
@@ -493,7 +573,25 @@ class SnapRollRepository(
                 return Result.success(Unit)
             }
 
-            val guestSnap = guestRef.get().await()
+            var guestSnap = guestRef.get().await()
+            if (!guestSnap.exists()) {
+                val eventSnap = eventRef.get().await()
+                val resolvedHostUid = eventSnap.getString("hostUid")?.takeIf { it.isNotBlank() } ?: hostUid
+                val resolvedMax = (eventSnap.getLong("maxShotsPerGuest") ?: 27L).coerceIn(1L, 100L)
+                guestRef.set(
+                    mapOf(
+                        "guestUid" to uid,
+                        "eventCode" to code,
+                        "hostUid" to resolvedHostUid,
+                        "nickname" to guestName.take(30).ifBlank { "Guest" },
+                        "shotsTaken" to 0L,
+                        "maxShots" to resolvedMax,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+                guestSnap = guestRef.get().await()
+            }
             val currentShotsTaken = guestSnap.getLong("shotsTaken") ?: 0L
             val maxShots = guestSnap.getLong("maxShots") ?: 27L
 

@@ -258,8 +258,10 @@ class SnapRollViewModel(
 
     private var eventObserverJob: Job? = null
     private var guestObserverJob: Job? = null
+    private var galleryObserverJob: Job? = null
     private var localShotsJob: Job? = null
     private var lastGalleryCursor: DocumentSnapshot? = null
+    private var galleryLimitCount: Long = 30L
     private val fullResMemoryCache = object : LinkedHashMap<String, ByteArray>(12, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ByteArray>?): Boolean = size > 10
     }
@@ -411,6 +413,7 @@ class SnapRollViewModel(
         prefSyncJob?.cancel()
         eventObserverJob?.cancel()
         guestObserverJob?.cancel()
+        galleryObserverJob?.cancel()
         localShotsJob?.cancel()
     }
 
@@ -670,14 +673,20 @@ class SnapRollViewModel(
             }
         }
 
+        galleryLimitCount = 30L
+        viewModelScope.launch {
+            repository.ensureGuestMembership(code, _savedNickname.value)
+        }
+
         guestWebServer.start()
-        refreshGallery()
+        startGalleryObserver()
     }
 
     fun exitEvent() {
         guestWebServer.stop()
         eventObserverJob?.cancel()
         guestObserverJob?.cancel()
+        galleryObserverJob?.cancel()
         localShotsJob?.cancel()
         _activeEventCode.value = null
         _activeEvent.value = null
@@ -691,6 +700,7 @@ class SnapRollViewModel(
         _showEventCoverIntro.value = false
         shownCoverIntroForEventCode = null
         lastGalleryCursor = null
+        galleryLimitCount = 30L
     }
 
     fun selectTab(tab: ActiveTab) {
@@ -826,87 +836,75 @@ class SnapRollViewModel(
         _snackbarMessage.value = "Retrying queued film uploads…"
     }
 
-    // --- Shared Event Gallery ---
+    // --- Shared Event Gallery (Real-Time Firestore Stream) ---
     fun setGalleryFilter(filter: GalleryFilter) {
         if (_galleryState.value.filter == filter) return
         _galleryState.update { it.copy(filter = filter) }
-        refreshGallery()
+        galleryLimitCount = 30L
+        startGalleryObserver()
     }
 
     fun setGallerySort(sort: GallerySort) {
         _galleryState.update { it.copy(sort = sort) }
     }
 
-    fun refreshGallery() {
+    private fun startGalleryObserver() {
         val code = _activeEventCode.value ?: return
         val filter = _galleryState.value.filter
-        lastGalleryCursor = null
+        val limitNow = galleryLimitCount
 
-        viewModelScope.launch {
-            _galleryState.update { it.copy(isLoadingFirstPage = true, errorMessage = null) }
-            val result = repository.fetchGalleryPage(
+        galleryObserverJob?.cancel()
+        galleryObserverJob = viewModelScope.launch {
+            _galleryState.update {
+                it.copy(
+                    isLoadingFirstPage = it.remotePhotos.isEmpty(),
+                    errorMessage = null
+                )
+            }
+            repository.observeGalleryPhotos(
                 eventCode = code,
                 onlyMyRoll = filter == GalleryFilter.MY_ROLL,
-                hostModerationAll = false,
-                pageSize = 20L,
-                cursor = null
+                limitCount = limitNow
             )
-            result.fold(
-                onSuccess = { page ->
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    _galleryState.update {
+                        it.copy(
+                            isLoadingFirstPage = false,
+                            isLoadingMore = false,
+                            errorMessage = (firestoreError ?: error).localizedMessage ?: "Failed to load shared gallery"
+                        )
+                    }
+                }
+                .collect { page ->
                     lastGalleryCursor = page.lastSnapshot
                     _galleryState.update {
                         it.copy(
                             remotePhotos = page.photos,
                             isLoadingFirstPage = false,
+                            isLoadingMore = false,
                             hasMore = page.hasMore,
                             errorMessage = null
                         )
                     }
-                },
-                onFailure = { err ->
-                    _galleryState.update {
-                        it.copy(
-                            isLoadingFirstPage = false,
-                            errorMessage = err.localizedMessage ?: "Failed to load shared gallery"
-                        )
-                    }
                 }
-            )
         }
     }
 
-    fun loadMoreGallery() {
-        val code = _activeEventCode.value ?: return
-        val current = _galleryState.value
-        if (current.isLoadingMore || current.isLoadingFirstPage || !current.hasMore || lastGalleryCursor == null) return
+    fun refreshGallery() {
+        if (_activeEventCode.value == null) return
+        startGalleryObserver()
+    }
 
-        viewModelScope.launch {
-            _galleryState.update { it.copy(isLoadingMore = true) }
-            val result = repository.fetchGalleryPage(
-                eventCode = code,
-                onlyMyRoll = current.filter == GalleryFilter.MY_ROLL,
-                hostModerationAll = false,
-                pageSize = 20L,
-                cursor = lastGalleryCursor
-            )
-            result.fold(
-                onSuccess = { page ->
-                    lastGalleryCursor = page.lastSnapshot ?: lastGalleryCursor
-                    _galleryState.update { state ->
-                        val existingIds = state.remotePhotos.map { it.id }.toSet()
-                        val merged = state.remotePhotos + page.photos.filter { it.id !in existingIds }
-                        state.copy(
-                            remotePhotos = merged,
-                            isLoadingMore = false,
-                            hasMore = page.hasMore
-                        )
-                    }
-                },
-                onFailure = {
-                    _galleryState.update { it.copy(isLoadingMore = false) }
-                }
-            )
-        }
+    fun loadMoreGallery() {
+        val current = _galleryState.value
+        if (current.isLoadingMore || current.isLoadingFirstPage || !current.hasMore) return
+        galleryLimitCount = (galleryLimitCount + 20L).coerceAtMost(200L)
+        _galleryState.update { it.copy(isLoadingMore = true) }
+        startGalleryObserver()
     }
 
     fun toggleLikePhoto(item: GalleryPhotoItem) {

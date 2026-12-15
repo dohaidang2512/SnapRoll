@@ -815,6 +815,13 @@
 
     <!-- Live Gallery Grid -->
     <div id="galleryLiveWrap">
+      <div id="localGuestSyncBanner" class="glass-deep ruby-border hidden" style="margin:12px 0 6px; padding:12px 14px; border-radius:16px; display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap;">
+        <div id="localGuestSyncText" style="font-size:12.5px; color:var(--text); line-height:1.4; flex:1; min-width:200px;">
+          Local Guest mode only shows photos on this device. Sign in with Google to see everyone's shared event photos.
+        </div>
+        <button id="localGuestSignInBtn" class="pill-btn solid-accent" type="button" style="white-space:nowrap;">Sign in with Google</button>
+      </div>
+
       <div id="galleryEmpty" class="empty-card glass-deep hidden" style="margin-top:26px;">
         <svg width="38" height="38" viewBox="0 0 24 24" fill="none" stroke="var(--accent-glow)" stroke-width="1.8"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/></svg>
         <div style="font-size:20px; font-weight:800;" id="galleryEmptyTitle">First frames coming soon</div>
@@ -1532,6 +1539,8 @@
       unsubLikes: null,
       unsubEvent: null,
       unsubGuest: null,
+      unsubPhotos: null,
+      lanPollTimer: null,
       prefSyncTimer: null,
       lastCloudPrefMs: 0,
       // Hub & Event
@@ -1548,6 +1557,7 @@
       sort: "NEWEST",       // NEWEST | MOST_LIKED
       remotePhotos: [],
       localShots: [],
+      galleryLimit: 30,
       lastCursor: null,
       hasMore: false,
       likedIds: new Set(),
@@ -2215,6 +2225,8 @@
     function stopEventListeners() {
       if (state.unsubEvent) { state.unsubEvent(); state.unsubEvent = null; }
       if (state.unsubGuest) { state.unsubGuest(); state.unsubGuest = null; }
+      if (state.unsubPhotos) { state.unsubPhotos(); state.unsubPhotos = null; }
+      if (state.lanPollTimer) { clearInterval(state.lanPollTimer); state.lanPollTimer = null; }
     }
 
     function startUserCloudListeners(uid) {
@@ -2591,27 +2603,131 @@
       await joinEventByCode(code, nick);
     }
 
+    async function ensureCloudGuestMembership(code, nickname) {
+      if (!state.user || !state.fbDb || !state.fbMod || !code) return null;
+      try {
+        const { doc, getDoc, setDoc, serverTimestamp } = state.fbMod;
+        const uid = state.user.uid;
+        const evRef = doc(state.fbDb, "events", code);
+        const evSnap = await getDoc(evRef);
+        if (!evSnap.exists()) return null;
+        const evData = evSnap.data();
+        const guestRef = doc(state.fbDb, "events", code, "guests", uid);
+        const guestSnap = await getDoc(guestRef);
+        const nick = (nickname || state.prefs.defaultNickname || state.user.displayName?.split(" ")[0] || "Guest").trim().slice(0, 30) || "Guest";
+        if (!guestSnap.exists()) {
+          await setDoc(guestRef, {
+            guestUid: uid,
+            eventCode: code,
+            hostUid: evData.hostUid,
+            nickname: nick,
+            shotsTaken: 0,
+            maxShots: Math.max(1, Math.min(100, Number(evData.maxShotsPerGuest) || 27)),
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp()
+          });
+        }
+        return evData;
+      } catch (err) {
+        console.warn("ensureCloudGuestMembership error:", err);
+        return null;
+      }
+    }
+
+    async function adoptLocalShotsForEvent(code, hostUid) {
+      if (!state.user || !code || !hostUid) return;
+      const uid = state.user.uid;
+      let changed = false;
+      for (const shot of state.localShots) {
+        if (shot.eventCode === code && (shot.status === "LOCAL" || shot.guestUid === "local_guest")) {
+          shot.guestUid = uid;
+          shot.hostUid = hostUid;
+          shot.status = "PENDING";
+          await idbPutShot(shot);
+          changed = true;
+        }
+      }
+      if (changed) flushUploadQueue();
+    }
+
+    function startGalleryPhotoListener(codeOverride) {
+      if (state.unsubPhotos) { state.unsubPhotos(); state.unsubPhotos = null; }
+      const code = normalizeCode(codeOverride || state.activeEvent?.eventCode || "");
+      if (!code || !state.user || !state.fbDb || !state.fbMod) return;
+      const { collection, query, where, limit, onSnapshot } = state.fbMod;
+      const col = collection(state.fbDb, "events", code, "photos");
+      const cap = Math.max(20, Math.min(200, Number(state.galleryLimit) || 30));
+      const q = query(
+        col,
+        state.filter === "MY_ROLL"
+          ? where("guestUid", "==", state.user.uid)
+          : where("feedKey", "==", `${code}_VISIBLE`),
+        limit(cap)
+      );
+      state.unsubPhotos = onSnapshot(
+        q,
+        (snap) => {
+          state.remotePhotos = snap.docs.map((d) => {
+            const data = d.data();
+            return {
+              photoId: d.id,
+              ...data,
+              createdAtMs: data.createdAt?.toMillis?.() || 0,
+              status: "UPLOADED"
+            };
+          });
+          state.lastCursor = snap.docs[snap.docs.length - 1] || null;
+          state.hasMore = snap.docs.length >= cap;
+          if (state.screen === "GALLERY") renderGallery();
+        },
+        (err) => {
+          console.warn("Real-time gallery listener error:", err);
+        }
+      );
+    }
+
     async function enterEvent(codeRaw, nickname) {
       const code = normalizeCode(codeRaw);
       stopEventListeners();
       state.activeEvent = null;
       state.guestRoll = null;
       state.remotePhotos = [];
+      state.galleryLimit = 30;
       state.lastCursor = null;
       state.hasMore = false;
       state.hostPinUnlocked = false;
       state.shownCoverForCode = null;
       updatePreferences({ lastEventCode: code });
 
-      if (state.user && state.fbDb && state.fbMod) {
+      if (state.lanMode) {
+        await fetchLanEvent();
+        await fetchLanGallery();
+        state.lanPollTimer = setInterval(() => {
+          if (state.lanMode && state.screen === "GALLERY") {
+            fetchLanEvent();
+            fetchLanGallery();
+          }
+        }, 5000);
+        maybeShowEventCoverSplash();
+      } else if (state.user && state.fbDb && state.fbMod) {
         const { doc, onSnapshot } = state.fbMod;
         const uid = state.user.uid;
+        ensureCloudGuestMembership(code, nickname).then((evData) => {
+          if (evData?.hostUid) adoptLocalShotsForEvent(code, evData.hostUid);
+        });
         state.unsubEvent = onSnapshot(doc(state.fbDb, "events", code), (snap) => {
           if (!snap.exists()) return;
+          const prevDeveloping = isEventDeveloping();
           state.activeEvent = { id: snap.id, ...snap.data() };
           updateCameraHud();
           updateSharedEventToolVisibility();
           maybeShowEventCoverSplash();
+          if (state.activeEvent.hostUid) {
+            adoptLocalShotsForEvent(code, state.activeEvent.hostUid);
+          }
+          if (prevDeveloping && !isEventDeveloping()) {
+            startGalleryPhotoListener(code);
+          }
           if (state.screen === "GALLERY") renderGallery();
           if ($("hostConsoleSheet").classList.contains("open")) renderHostConsole();
         });
@@ -2621,6 +2737,7 @@
             updateCameraHud();
           }
         });
+        startGalleryPhotoListener(code);
       } else {
         const ev = state.localEvents[code] || {
           eventCode: code, title: `SnapRoll ${code}`, hostUid: "local_host", hostName: nickname || "Guest",
@@ -2937,7 +3054,7 @@
       const shot = {
         photoId,
         eventCode: ev.eventCode,
-        guestUid: state.user?.uid || "local_guest",
+        guestUid: state.user?.uid || (state.lanMode ? "lan_guest" : "local_guest"),
         hostUid: ev.hostUid || "local_host",
         guestName,
         preset: state.prefs.defaultPreset,
@@ -2951,24 +3068,67 @@
         likeCount: 0,
         hiddenByHost: false,
         createdAtMs: Date.now(),
-        status: state.user ? "PENDING" : "LOCAL"
+        status: (state.user || state.lanMode) ? "PENDING" : "LOCAL"
       };
       state.localShots.unshift(shot);
       await idbPutShot(shot);
       showToast(t().shotCaptured(nextNum, maxShots));
       updateCameraHud();
-      if (state.user) flushUploadQueue();
+      if (state.user || state.lanMode) flushUploadQueue();
     }
 
     let syncingQueue = false;
     async function flushUploadQueue() {
-      if (syncingQueue || !navigator.onLine || !state.user || !state.fbDb || !state.fbMod) return;
+      if (syncingQueue) return;
+      // Venue Wi-Fi LAN upload bridge (Host Android phone -> Firestore)
+      if (state.lanMode) {
+        const pendingLan = state.localShots.filter((x) => x.status === "PENDING" || x.status === "FAILED");
+        if (pendingLan.length === 0) return;
+        syncingQueue = true;
+        try {
+          for (const shot of pendingLan) {
+            try {
+              const res = await fetch("/api/upload", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  guestName: shot.guestName,
+                  preset: shot.preset,
+                  dateStampText: shot.dateStampText || "",
+                  shotNumber: shot.shotNumber,
+                  aspectRatio: shot.aspectRatio,
+                  thumbBase64: shot.thumbBase64,
+                  fullBase64: shot.fullBase64,
+                  width: shot.width,
+                  height: shot.height
+                })
+              });
+              const data = await res.json().catch(() => ({}));
+              if (!res.ok || !data.ok) throw new Error(data.error || "LAN upload failed");
+              shot.status = "UPLOADED";
+              shot.lastError = "";
+              await idbPutShot(shot);
+            } catch (err) {
+              shot.status = "FAILED";
+              shot.lastError = err?.message || "LAN upload failed";
+              await idbPutShot(shot);
+            }
+          }
+        } finally {
+          syncingQueue = false;
+          updateCameraHud();
+          if (state.screen === "GALLERY") await fetchLanGallery();
+        }
+        return;
+      }
+
+      if (!navigator.onLine || !state.user || !state.fbDb || !state.fbMod) return;
       const pending = state.localShots.filter((x) => x.status === "PENDING" || x.status === "FAILED");
       if (pending.length === 0) return;
 
       syncingQueue = true;
       try {
-        const { doc, getDoc, writeBatch, serverTimestamp, increment } = state.fbMod;
+        const { doc, getDoc, setDoc, writeBatch, serverTimestamp, increment } = state.fbMod;
         const uid = state.user.uid;
         for (const shot of pending) {
           if (shot.guestUid !== uid) continue;
@@ -2980,7 +3140,27 @@
 
             const existsSnap = await getDoc(photoRef);
             if (!existsSnap.exists()) {
-              const guestSnap = await getDoc(guestRef);
+              let guestSnap = await getDoc(guestRef);
+              let resolvedHostUid = shot.hostUid;
+              if (!guestSnap.exists()) {
+                const evSnap = await getDoc(evRef);
+                if (!evSnap.exists()) throw new Error(`Event ${shot.eventCode} not found`);
+                const evData = evSnap.data();
+                resolvedHostUid = evData.hostUid || shot.hostUid;
+                await setDoc(guestRef, {
+                  guestUid: uid,
+                  eventCode: shot.eventCode,
+                  hostUid: resolvedHostUid,
+                  nickname: (shot.guestName || "Guest").slice(0, 30),
+                  shotsTaken: 0,
+                  maxShots: Math.max(1, Math.min(100, Number(evData.maxShotsPerGuest) || 27)),
+                  createdAt: serverTimestamp(),
+                  updatedAt: serverTimestamp()
+                });
+                guestSnap = await getDoc(guestRef);
+              } else if (guestSnap.data()?.hostUid) {
+                resolvedHostUid = guestSnap.data().hostUid;
+              }
               const curTaken = Number(guestSnap.data()?.shotsTaken || 0);
               const maxShots = Number(guestSnap.data()?.maxShots || 27);
 
@@ -2989,7 +3169,7 @@
                 eventCode: shot.eventCode,
                 feedKey: `${shot.eventCode}_VISIBLE`,
                 guestUid: uid,
-                hostUid: shot.hostUid,
+                hostUid: resolvedHostUid,
                 guestName: shot.guestName,
                 preset: shot.preset,
                 dateStampText: shot.dateStampText || "",
@@ -3004,7 +3184,7 @@
               batch.set(payloadRef, {
                 eventCode: shot.eventCode,
                 guestUid: uid,
-                hostUid: shot.hostUid,
+                hostUid: resolvedHostUid,
                 fullBase64: shot.fullBase64,
                 width: Math.max(64, Math.min(4096, shot.width)),
                 height: Math.max(64, Math.min(4096, shot.height)),
@@ -3029,6 +3209,7 @@
             shot.status = "FAILED";
             shot.lastError = err?.message || "Upload retry pending";
             await idbPutShot(shot);
+            showToast(shot.lastError);
           }
         }
       } finally {
@@ -3036,7 +3217,7 @@
         updateCameraHud();
         renderHub();
         if ($("queueSheet").classList.contains("open")) renderQueueSheet();
-        if (state.screen === "GALLERY") refreshGallery();
+        if (state.screen === "GALLERY") renderGallery();
       }
     }
 
@@ -3048,13 +3229,91 @@
       return Boolean(ev && ev.revealMode === "SCHEDULED" && Number(ev.revealAtEpochMs || 0) > Date.now());
     }
 
+    async function fetchLanEvent() {
+      try {
+        const res = await fetch("/api/event", { cache: "no-store" });
+        if (!res.ok) return false;
+        const data = await res.json();
+        if (!data?.eventCode) return false;
+        state.activeEvent = {
+          id: data.eventCode,
+          eventCode: data.eventCode,
+          title: data.title || data.eventCode,
+          hostUid: "lan_host",
+          hostName: "Host",
+          hostPinHash: "",
+          maxShotsPerGuest: Number(data.maxShotsPerGuest || 27),
+          revealMode: data.revealMode || "INSTANT",
+          revealAtEpochMs: Number(data.revealAtEpochMs || 0),
+          totalPhotosCount: Number(data.totalPhotosCount || 0),
+          coverBase64: data.coverBase64 || "",
+          isHost: false
+        };
+        if (!state.guestRoll) {
+          state.guestRoll = {
+            guestUid: "lan_guest",
+            eventCode: data.eventCode,
+            hostUid: "lan_host",
+            nickname: state.prefs.defaultNickname || "Web Guest",
+            shotsTaken: state.localShots.filter((x) => x.eventCode === data.eventCode).length,
+            maxShots: Number(data.maxShotsPerGuest || 27)
+          };
+        }
+        updateCameraHud();
+        updateSharedEventToolVisibility();
+        return true;
+      } catch (_) {
+        return false;
+      }
+    }
+
+    async function fetchLanGallery() {
+      if (!state.lanMode || !state.activeEvent) return;
+      try {
+        const f = state.filter === "MY_ROLL" ? "mine" : "all";
+        const gName = encodeURIComponent(state.guestRoll?.nickname || state.prefs.defaultNickname || "");
+        const res = await fetch(`/api/gallery?filter=${f}&guestName=${gName}`, { cache: "no-store" });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (data.developing) {
+          state.activeEvent.revealMode = "SCHEDULED";
+          state.activeEvent.revealAtEpochMs = Number(data.revealAtEpochMs || 0);
+          state.remotePhotos = [];
+        } else {
+          state.remotePhotos = (data.photos || []).map((p) => ({
+            photoId: p.id,
+            eventCode: state.activeEvent.eventCode,
+            guestUid: "lan_remote",
+            hostUid: "lan_host",
+            guestName: p.guestName || "Guest",
+            preset: p.preset || "RUBY_NOIR",
+            dateStampText: p.dateStampText || "",
+            shotNumber: Number(p.shotNumber || 1),
+            aspectRatio: Number(p.aspectRatio || 0.75),
+            thumbBase64: p.thumbBase64 || "",
+            likeCount: Number(p.likeCount || 0),
+            createdAtMs: Number(p.createdAtMs || 0),
+            status: "UPLOADED"
+          }));
+        }
+        state.hasMore = false;
+        if (state.screen === "GALLERY") renderGallery();
+      } catch (err) {
+        console.warn("LAN gallery error:", err);
+      }
+    }
+
     async function refreshGallery() {
       const ev = state.activeEvent;
       if (!ev) return;
-      state.lastCursor = null;
-      state.hasMore = false;
-      if (state.user && state.fbDb && state.fbMod && !isEventDeveloping()) {
-        await fetchGalleryPage(false);
+      if (state.lanMode) {
+        await fetchLanEvent();
+        await fetchLanGallery();
+        renderGallery();
+        return;
+      }
+      if (state.user && state.fbDb && state.fbMod) {
+        startGalleryPhotoListener(ev.eventCode);
       } else {
         state.remotePhotos = [];
       }
@@ -3063,34 +3322,16 @@
 
     async function fetchGalleryPage(append) {
       const ev = state.activeEvent;
-      if (!ev || !state.user || !state.fbDb || !state.fbMod) return;
-      try {
-        const { collection, query, where, limit, startAfter, getDocs } = state.fbMod;
-        const col = collection(state.fbDb, "events", ev.eventCode, "photos");
-        const constraints = [
-          state.filter === "MY_ROLL"
-            ? where("guestUid", "==", state.user.uid)
-            : where("feedKey", "==", `${ev.eventCode}_VISIBLE`),
-          limit(20)
-        ];
-        if (append && state.lastCursor) constraints.splice(1, 0, startAfter(state.lastCursor));
-        const snap = await getDocs(query(col, ...constraints));
-        const pageItems = snap.docs.map((d) => {
-          const data = d.data();
-          return {
-            photoId: d.id,
-            ...data,
-            createdAtMs: data.createdAt?.toMillis?.() || 0,
-            status: "UPLOADED"
-          };
-        });
-        state.remotePhotos = append ? [...state.remotePhotos, ...pageItems] : pageItems;
-        state.lastCursor = snap.docs[snap.docs.length - 1] || null;
-        state.hasMore = snap.docs.length >= 20;
-      } catch (err) {
-        console.warn("Gallery fetch error:", err);
-        showToast(err?.message || "Could not load gallery");
+      if (!ev) return;
+      if (state.lanMode) {
+        await fetchLanGallery();
+        return;
       }
+      if (!state.user || !state.fbDb || !state.fbMod) return;
+      if (append) {
+        state.galleryLimit = Math.min(200, (Number(state.galleryLimit) || 30) + 20);
+      }
+      startGalleryPhotoListener(ev.eventCode);
     }
 
     function getCombinedGalleryItems() {
@@ -3100,7 +3341,7 @@
       const localItems = state.localShots.filter((s) =>
         s.eventCode === code &&
         !remoteIds.has(s.photoId) &&
-        (s.status !== "UPLOADED" || !state.user)
+        (s.status !== "UPLOADED" || (!state.user && !state.lanMode))
       );
       let combined = [...localItems, ...state.remotePhotos];
       if (state.filter === "MY_ROLL" && state.user) {
@@ -3121,6 +3362,17 @@
       const items = getCombinedGalleryItems();
       const maxShots = getMaxShots();
       const taken = getEffectiveShotsTaken();
+
+      const localBanner = $("localGuestSyncBanner");
+      const showLocalNotice = !state.user && !state.lanMode;
+      localBanner.classList.toggle("hidden", !showLocalNotice);
+      if (showLocalNotice) {
+        const isVi = state.prefs.language === "vi";
+        $("localGuestSyncText").textContent = isVi
+          ? "Bạn đang ở chế độ Khách cục bộ — chỉ xem được ảnh chụp trên máy này. Hãy đăng nhập Google để xem ảnh của mọi người & chia sẻ chung."
+          : "Local Guest mode only shows photos on this device. Sign in with Google to view everyone's photos and share in real time.";
+        $("localGuestSignInBtn").textContent = s.signInGoogle;
+      }
 
       $("galTitle").textContent = state.selectionMode ? s.selectedCount(state.selectedIds.size) : (ev.title || ev.eventCode);
       $("galTitle").style.color = state.selectionMode ? "var(--accent-glow)" : "var(--text)";
@@ -3259,6 +3511,15 @@
       renderGallery();
       updateLightboxLikeBtn();
 
+      if (state.lanMode && item.status === "UPLOADED") {
+        fetch("/api/like", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ photoId: item.photoId, shouldLike })
+        }).catch(() => {});
+        return;
+      }
+
       if (item.status !== "UPLOADED" || !state.user || !state.fbDb || !state.fbMod) {
         const local = state.localShots.find((x) => x.photoId === item.photoId);
         if (local) {
@@ -3319,6 +3580,18 @@
       if (item.fullBase64) return item.fullBase64;
       const local = state.localShots.find((x) => x.photoId === item.photoId);
       if (local?.fullBase64) return local.fullBase64;
+      if (state.lanMode) {
+        try {
+          const res = await fetch(`/api/photo?id=${encodeURIComponent(item.photoId)}`, { cache: "no-store" });
+          if (res.ok) {
+            const data = await res.json();
+            if (data?.fullBase64) {
+              item.fullBase64 = data.fullBase64;
+              return item.fullBase64;
+            }
+          }
+        } catch (_) {}
+      }
       if (state.user && state.fbDb && state.fbMod) {
         try {
           const { doc, getDoc } = state.fbMod;
@@ -3384,7 +3657,7 @@
       updateLightboxLikeBtn();
       $("lightbox").classList.add("open");
 
-      if (!item.fullBase64 && state.user) {
+      if (!item.fullBase64 && (state.user || state.lanMode)) {
         $("lbLoadingPill").classList.remove("hidden");
         const full = await resolveFullBase64(item);
         $("lbLoadingPill").classList.add("hidden");
@@ -3715,6 +3988,10 @@
         }
       };
       $("galleryEmptyCamBtn").onclick = () => switchScreen("CAMERA");
+      $("localGuestSignInBtn").onclick = () => {
+        state.guestMode = false;
+        switchScreen("AUTH");
+      };
       $("darkroomKeepShootingBtn").onclick = () => switchScreen("CAMERA");
       $("darkroomHostBtn").onclick = openHostConsole;
       $("loadMoreBtn").onclick = async () => {
@@ -3870,6 +4147,20 @@
       window.addEventListener("offline", () => { renderHub(); updateCameraHud(); });
     }
 
+    async function detectVenueLanServer() {
+      try {
+        const ctrl = new AbortController();
+        const tid = setTimeout(() => ctrl.abort(), 1400);
+        const res = await fetch("/api/event", { cache: "no-store", signal: ctrl.signal });
+        clearTimeout(tid);
+        if (!res.ok) return null;
+        const data = await res.json();
+        return data?.eventCode ? data : null;
+      } catch (_) {
+        return null;
+      }
+    }
+
     async function bootstrap() {
       applyTheme();
       applyTranslations();
@@ -3877,6 +4168,14 @@
       state.localShots = await idbGetAllShots();
       const urlCode = parseUrlEventCode();
       if (urlCode) $("hubCodeInput").value = urlCode;
+
+      const lanEvent = await detectVenueLanServer();
+      if (lanEvent) {
+        state.lanMode = true;
+        state.guestMode = true;
+        await enterEvent(lanEvent.eventCode, state.prefs.defaultNickname || "Web Guest");
+        return;
+      }
       await initFirebase();
     }
 
