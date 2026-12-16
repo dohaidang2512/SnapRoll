@@ -334,9 +334,9 @@ fun SharedGalleryScreen(
                 }
             }
 
-            if (isDevelopingLocked) {
+            if (isDevelopingLocked && event != null) {
                 DarkroomDevelopingState(
-                    event = event!!,
+                    event = event,
                     remainingMs = (event.revealAtEpochMs - nowMs).coerceAtLeast(0L),
                     isHost = isHost,
                     onOpenHostConsole = onOpenHostConsole,
@@ -351,11 +351,32 @@ fun SharedGalleryScreen(
                         shape = RoundedCornerShape(16.dp),
                         contentPadding = PaddingValues(12.dp)
                     ) {
-                        Text(
-                            text = galleryState.errorMessage,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = CrimsonError
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = galleryState.errorMessage,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = CrimsonError,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 10.dp)
+                            )
+                            LiquidGlassPill(
+                                onClick = onRefresh,
+                                modifier = Modifier.testTag("gallery_error_retry_button"),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                            ) {
+                                Text(
+                                    text = strings.retryButton,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = PureFrost,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
                     }
                 }
 

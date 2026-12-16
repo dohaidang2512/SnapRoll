@@ -20,6 +20,8 @@ import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.MetadataChanges
+import com.google.firebase.firestore.Source
 import com.google.firebase.firestore.snapshots
 import com.google.firebase.storage.FirebaseStorage
 import com.google.firebase.storage.storage
@@ -48,11 +50,18 @@ data class GalleryPageResult(
     val hasMore: Boolean
 )
 
+data class EventSnapshotState(
+    val event: EventDoc?,
+    val isFromCache: Boolean
+)
+
 class SnapRollRepository(
     private val db: FirebaseFirestore,
     private val auth: FirebaseAuth = Firebase.auth,
-    private val storage: FirebaseStorage = Firebase.storage
+    private val storageProvider: () -> FirebaseStorage? = { runCatching { Firebase.storage }.getOrNull() }
 ) {
+    private val storageOrNull: FirebaseStorage? by lazy { storageProvider() }
+
     constructor(context: Context) : this(
         FirebaseFirestore.getInstance(
             context.applicationContext.getString(R.string.firestore_database_id)
@@ -91,20 +100,24 @@ class SnapRollRepository(
         )
     }
 
-    fun observeEvent(eventCode: String): Flow<EventDoc?> = flow {
+    fun observeEvent(eventCode: String): Flow<EventSnapshotState> = flow {
         val uid = requireUserId()
         val code = normalizeEventCode(eventCode)
         val path = "events/$code"
         emitAll(
             db.collection("events").document(code)
-                .snapshots()
+                .snapshots(MetadataChanges.INCLUDE)
                 .map { snapshot ->
-                    if (snapshot.exists()) {
+                    val doc = if (snapshot.exists()) {
                         snapshot.toObject(
                             EventDoc::class.java,
                             DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
                         )
                     } else null
+                    EventSnapshotState(
+                        event = doc,
+                        isFromCache = snapshot.metadata.isFromCache
+                    )
                 }
                 .catch { error ->
                     val firestoreError = generateSequence(error) { it.cause }
@@ -118,6 +131,42 @@ class SnapRollRepository(
                     throw error
                 }
         )
+    }
+
+    suspend fun checkEventExistsOnServer(eventCode: String): Boolean? {
+        val code = normalizeEventCode(eventCode)
+        if (code.isBlank()) return false
+        return try {
+            requireUserId()
+            val snap = withTimeout(10_000L) {
+                db.collection("events").document(code).get(Source.SERVER).await()
+            }
+            snap.exists()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    suspend fun removeStaleJoinedEvent(eventCode: String): Result<Unit> {
+        val code = normalizeEventCode(eventCode)
+        val path = "users/joinedEvents/$code"
+        return try {
+            val uid = requireUserId()
+            withTimeout(10_000L) {
+                db.collection("users").document(uid)
+                    .collection("joinedEvents").document(code)
+                    .delete()
+                    .await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
     }
 
     fun observeGuestRoll(eventCode: String, guestUid: String): Flow<GuestRollDoc?> = flow {
@@ -651,23 +700,31 @@ class SnapRollRepository(
                 val userPhotoRef = db.collection("users").document(uid).collection("photos").document(photoId)
                 val guestRef = eventRef.collection("guests").document(uid)
 
-                // STEP 1: Ensure guest membership exists BEFORE probing or writing photos/{photoId}.
-                var guestSnap = guestRef.get().await()
-                if (!guestSnap.exists()) {
-                    val eventSnap = eventRef.get().await()
-                    if (!eventSnap.exists()) {
-                        throw IllegalStateException("EVENT_DELETED: Event roll $code no longer exists")
+                // STEP 1: Verify event still exists AND ensure guest membership before probing/writing photos.
+                val (initialEventSnap, initialGuestSnap) = coroutineScope {
+                    val eventDeferred = async {
+                        runCatching { eventRef.get(Source.SERVER).await() }.getOrElse { eventRef.get().await() }
                     }
-                    val eventHostUid = eventSnap.getString("hostUid")?.takeIf { it.isNotBlank() } ?: hostUid
-                    val resolvedMax = (eventSnap.getLong("maxShotsPerGuest") ?: 27L).coerceIn(1L, 100L)
+                    val guestDeferred = async { guestRef.get().await() }
+                    eventDeferred.await() to guestDeferred.await()
+                }
+                if (!initialEventSnap.exists()) {
+                    throw IllegalStateException("EVENT_DELETED: Event roll $code no longer exists")
+                }
+
+                val authoritativeHostUid = initialEventSnap.getString("hostUid")?.takeIf { it.isNotBlank() } ?: hostUid
+                val authoritativeMaxShots = (initialEventSnap.getLong("maxShotsPerGuest") ?: 27L).coerceIn(1L, 100L)
+
+                var guestSnap = initialGuestSnap
+                if (!guestSnap.exists()) {
                     guestRef.set(
                         mapOf(
                             "guestUid" to uid,
                             "eventCode" to code,
-                            "hostUid" to eventHostUid,
+                            "hostUid" to authoritativeHostUid,
                             "nickname" to guestName.take(30).ifBlank { "Guest" },
                             "shotsTaken" to 0L,
-                            "maxShots" to resolvedMax,
+                            "maxShots" to authoritativeMaxShots,
                             "createdAt" to FieldValue.serverTimestamp(),
                             "updatedAt" to FieldValue.serverTimestamp()
                         )
@@ -675,17 +732,9 @@ class SnapRollRepository(
                     guestSnap = guestRef.get().await()
                 }
 
-                // Resolve authoritative hostUid from guest doc (or event doc) so rules hostUid check never fails
-                var resolvedHostUid = guestSnap.getString("hostUid")?.takeIf { it.isNotBlank() } ?: hostUid
-                if (resolvedHostUid.isBlank()) {
-                    val eventSnap = eventRef.get().await()
-                    if (!eventSnap.exists()) {
-                        throw IllegalStateException("EVENT_DELETED: Event roll $code no longer exists")
-                    }
-                    resolvedHostUid = eventSnap.getString("hostUid").orEmpty()
-                }
+                val resolvedHostUid = authoritativeHostUid.ifBlank { guestSnap.getString("hostUid").orEmpty() }
                 val currentShotsTaken = guestSnap.getLong("shotsTaken") ?: 0L
-                val maxShots = (guestSnap.getLong("maxShots") ?: 27L).coerceIn(1L, 100L)
+                val maxShots = authoritativeMaxShots
 
                 // STEP 2: Idempotency check in case a previous retry committed before network dropped
                 val existingPhoto = runCatching { photoRef.get().await() }.getOrNull()
@@ -778,20 +827,49 @@ class SnapRollRepository(
                 try {
                     batch.commit().await()
                 } catch (batchErr: FirebaseFirestoreException) {
-                    // Fallback if concurrent upload pushed shotsTaken == maxShots
-                    if (shouldIncrementGuest && batchErr.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
-                        val fallbackBatch = db.batch()
-                        fallbackBatch.set(photoRef, photoData)
-                        fallbackBatch.set(payloadRef, payloadData)
-                        fallbackBatch.set(userPhotoRef, userPhotoData)
-                        fallbackBatch.update(
-                            eventRef,
-                            mapOf(
-                                "totalPhotosCount" to FieldValue.increment(1L),
-                                "updatedAt" to FieldValue.serverTimestamp()
+                    val latestEvent = runCatching { eventRef.get(Source.SERVER).await() }.getOrNull()
+                    if (latestEvent != null && !latestEvent.exists()) {
+                        throw IllegalStateException("EVENT_DELETED: Event roll $code no longer exists")
+                    }
+                    // Decoupled core 3-doc batch fallback if counter updates caused permission/contention failure
+                    val shouldFallback = batchErr.code == FirebaseFirestoreException.Code.PERMISSION_DENIED ||
+                        batchErr.code == FirebaseFirestoreException.Code.ABORTED ||
+                        batchErr.code == FirebaseFirestoreException.Code.UNAVAILABLE ||
+                        batchErr.code == FirebaseFirestoreException.Code.DEADLINE_EXCEEDED
+                    if (shouldFallback) {
+                        val coreBatch = db.batch()
+                        coreBatch.set(photoRef, photoData)
+                        coreBatch.set(payloadRef, payloadData)
+                        coreBatch.set(userPhotoRef, userPhotoData)
+                        try {
+                            coreBatch.commit().await()
+                        } catch (coreErr: FirebaseFirestoreException) {
+                            val checkAfter = runCatching { eventRef.get(Source.SERVER).await() }.getOrNull()
+                            if (checkAfter != null && !checkAfter.exists()) {
+                                throw IllegalStateException("EVENT_DELETED: Event roll $code no longer exists")
+                            }
+                            throw IllegalStateException(
+                                "Firestore upload rejected (${coreErr.code.name}): ${coreErr.localizedMessage ?: "Retry"}"
                             )
-                        )
-                        fallbackBatch.commit().await()
+                        }
+                        runCatching {
+                            eventRef.update(
+                                mapOf(
+                                    "totalPhotosCount" to FieldValue.increment(1L),
+                                    "updatedAt" to FieldValue.serverTimestamp()
+                                )
+                            ).await()
+                        }
+                        if (shouldIncrementGuest) {
+                            runCatching {
+                                guestRef.update(
+                                    mapOf(
+                                        "shotsTaken" to FieldValue.increment(1L),
+                                        "updatedAt" to FieldValue.serverTimestamp()
+                                    )
+                                ).await()
+                            }
+                        }
                     } else {
                         throw batchErr
                     }
@@ -886,10 +964,19 @@ class SnapRollRepository(
                     return Result.success(downloaded)
                 }
             }
-            val snap = db.collection("events").document(code)
+            val payloadRef = db.collection("events").document(code)
                 .collection("photoPayloads").document(photoId)
-                .get()
-                .await()
+            val snap = try {
+                payloadRef.get().await()
+            } catch (err: FirebaseFirestoreException) {
+                if (err.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                    val fallbackNick = auth.currentUser?.displayName?.ifBlank { "Guest" } ?: "Guest"
+                    ensureGuestMembership(code, fallbackNick)
+                    payloadRef.get().await()
+                } else {
+                    throw err
+                }
+            }
             val doc = snap.toObject(
                 PhotoPayloadDoc::class.java,
                 DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
@@ -1109,66 +1196,103 @@ class SnapRollRepository(
             val uid = requireUserId()
             if (deleteForEveryone) {
                 val eventRef = db.collection("events").document(code)
-                val eventSnap = withTimeout(12_000L) { eventRef.get().await() }
+                val eventSnap = withTimeout(12_000L) {
+                    runCatching { eventRef.get(Source.SERVER).await() }.getOrElse { eventRef.get().await() }
+                }
                 if (eventSnap.exists() && eventSnap.getString("hostUid") == uid) {
-                    // Best-effort cleanup of event photos and full-res payloads owned/hosted by this host
-                    try {
-                        var keepCleaning = true
-                        var guard = 0
-                        while (keepCleaning && guard < 150) {
-                            guard++
-                            val photosSnap = withTimeout(12_000L) {
-                                eventRef.collection("photos")
-                                    .whereEqualTo("hostUid", uid)
-                                    .limit(40L)
-                                    .get()
-                                    .await()
+                    // 1. Delete event photos, full-res payloads, and host's personal photo records
+                    var keepCleaningPhotos = true
+                    var photoGuard = 0
+                    while (keepCleaningPhotos && photoGuard < 150) {
+                        photoGuard++
+                        val photosSnap = withTimeout(12_000L) {
+                            eventRef.collection("photos")
+                                .whereEqualTo("hostUid", uid)
+                                .limit(40L)
+                                .get()
+                                .await()
+                        }
+                        if (photosSnap.isEmpty) {
+                            keepCleaningPhotos = false
+                        } else {
+                            val batch = db.batch()
+                            val storagePathsToDelete = mutableListOf<String>()
+                            for (docSnap in photosSnap.documents) {
+                                batch.delete(docSnap.reference)
+                                batch.delete(eventRef.collection("photoPayloads").document(docSnap.id))
+                                val guestUid = docSnap.getString("guestUid").orEmpty()
+                                if (guestUid == uid) {
+                                    batch.delete(
+                                        db.collection("users").document(uid)
+                                            .collection("photos").document(docSnap.id)
+                                    )
+                                }
+                                val storagePath = docSnap.getString("storagePath").orEmpty()
+                                if (storagePath.isNotBlank()) {
+                                    storagePathsToDelete.add(storagePath)
+                                    storagePathsToDelete.add(storagePath.replace("_full.", "_thumb."))
+                                }
                             }
-                            if (photosSnap.isEmpty) {
-                                keepCleaning = false
-                            } else {
-                                try {
-                                    val batch = db.batch()
-                                    val storagePathsToDelete = mutableListOf<String>()
-                                    for (docSnap in photosSnap.documents) {
-                                        batch.delete(docSnap.reference)
-                                        batch.delete(eventRef.collection("photoPayloads").document(docSnap.id))
-                                        val guestUid = docSnap.getString("guestUid").orEmpty()
-                                        if (guestUid == uid) {
-                                            batch.delete(
-                                                db.collection("users").document(uid)
-                                                    .collection("photos").document(docSnap.id)
-                                            )
-                                            val storagePath = docSnap.getString("storagePath").orEmpty()
-                                            if (storagePath.isNotBlank()) {
-                                                storagePathsToDelete.add(storagePath)
-                                                storagePathsToDelete.add(storagePath.replace("_full.", "_thumb."))
-                                            }
+                            try {
+                                withTimeout(12_000L) { batch.commit().await() }
+                            } catch (batchErr: Exception) {
+                                Log.w(TAG, "Batch photo cleanup fallback to per-doc delete for $code: ${batchErr.message}")
+                                for (docSnap in photosSnap.documents) {
+                                    runCatching { docSnap.reference.delete().await() }
+                                    runCatching { eventRef.collection("photoPayloads").document(docSnap.id).delete().await() }
+                                    if (docSnap.getString("guestUid") == uid) {
+                                        runCatching {
+                                            db.collection("users").document(uid)
+                                                .collection("photos").document(docSnap.id)
+                                                .delete()
+                                                .await()
                                         }
                                     }
-                                    withTimeout(12_000L) { batch.commit().await() }
-                                    for (sp in storagePathsToDelete) {
-                                        runCatching { storage.reference.child(sp).delete().await() }
-                                    }
-                                } catch (batchErr: Exception) {
-                                    // Fallback: delete photo docs alone if any payload delete fails
-                                    val photoOnlyBatch = db.batch()
-                                    for (docSnap in photosSnap.documents) {
-                                        photoOnlyBatch.delete(docSnap.reference)
-                                    }
-                                    runCatching { withTimeout(12_000L) { photoOnlyBatch.commit().await() } }
-                                    Log.w(TAG, "Payload cleanup fallback used for $code: ${batchErr.message}")
                                 }
-                                if (photosSnap.size() < 40) keepCleaning = false
                             }
+                            for (sp in storagePathsToDelete) {
+                                runCatching { storageOrNull?.reference?.child(sp)?.delete()?.await() }
+                            }
+                            if (photosSnap.size() < 40) keepCleaningPhotos = false
                         }
-                    } catch (cleanupErr: Exception) {
-                        Log.w(TAG, "Partial photo cleanup for $code (continuing event delete): ${cleanupErr.message}")
                     }
+
+                    // 2. Delete all guest membership records before deleting the parent event document
+                    var keepCleaningGuests = true
+                    var guestGuard = 0
+                    while (keepCleaningGuests && guestGuard < 50) {
+                        guestGuard++
+                        val guestsSnap = withTimeout(12_000L) {
+                            eventRef.collection("guests")
+                                .whereEqualTo("hostUid", uid)
+                                .limit(100L)
+                                .get()
+                                .await()
+                        }
+                        if (guestsSnap.isEmpty) {
+                            keepCleaningGuests = false
+                        } else {
+                            val guestBatch = db.batch()
+                            for (guestDoc in guestsSnap.documents) {
+                                guestBatch.delete(guestDoc.reference)
+                            }
+                            try {
+                                withTimeout(12_000L) { guestBatch.commit().await() }
+                            } catch (guestBatchErr: Exception) {
+                                Log.w(TAG, "Batch guest cleanup fallback for $code: ${guestBatchErr.message}")
+                                for (guestDoc in guestsSnap.documents) {
+                                    runCatching { guestDoc.reference.delete().await() }
+                                }
+                            }
+                            if (guestsSnap.size() < 100) keepCleaningGuests = false
+                        }
+                    }
+
+                    // 3. Delete the event document itself (do not swallow errors so callers stay honest)
                     withTimeout(12_000L) { eventRef.delete().await() }
                 }
             }
-            // Always remove the event roll from the user's joinedEvents list
+            // Remove the event roll from the user's joinedEvents list
             withTimeout(12_000L) {
                 db.collection("users").document(uid)
                     .collection("joinedEvents").document(code)

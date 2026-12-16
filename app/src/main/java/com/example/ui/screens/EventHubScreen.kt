@@ -105,6 +105,7 @@ fun EventHubScreen(
     unsyncedCount: Int,
     isOnline: Boolean,
     isBusy: Boolean,
+    deletingEventCode: String? = null,
     onJoinEvent: (code: String, nickname: String) -> Unit,
     onCreateEvent: (
         title: String,
@@ -594,10 +595,19 @@ fun EventHubScreen(
         }
     }
 
+    var deleteInProgressFor by remember { mutableStateOf<String?>(null) }
+    androidx.compose.runtime.LaunchedEffect(deletingEventCode) {
+        if (deleteInProgressFor != null && deletingEventCode == null) {
+            pendingDeleteEvent = null
+            deleteInProgressFor = null
+        }
+    }
+
     pendingDeleteEvent?.let { target ->
         val isHost = target.role == "HOST"
+        val isDeletingThis = deletingEventCode == target.eventCode
         AlertDialog(
-            onDismissRequest = { pendingDeleteEvent = null },
+            onDismissRequest = { if (!isDeletingThis) pendingDeleteEvent = null },
             containerColor = SmokedCarbon,
             titleContentColor = PureFrost,
             textContentColor = SilverMist,
@@ -622,6 +632,7 @@ fun EventHubScreen(
             dismissButton = {
                 TextButton(
                     onClick = { pendingDeleteEvent = null },
+                    enabled = !isDeletingThis,
                     modifier = Modifier.testTag("cancel_delete_event_button")
                 ) {
                     Text(strings.cancelButton, color = SilverMist)
@@ -630,9 +641,10 @@ fun EventHubScreen(
             confirmButton = {
                 Button(
                     onClick = {
-                        pendingDeleteEvent = null
+                        deleteInProgressFor = target.eventCode
                         onDeleteEventRoll(target.eventCode, isHost)
                     },
+                    enabled = !isDeletingThis && deletingEventCode == null,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = CrimsonError,
                         contentColor = PureFrost
@@ -640,10 +652,20 @@ fun EventHubScreen(
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.testTag("confirm_delete_event_button")
                 ) {
-                    Text(
-                        text = if (isHost) strings.deleteEventAction else strings.removeRollAction,
-                        fontWeight = FontWeight.Bold
-                    )
+                    if (isDeletingThis) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            color = PureFrost,
+                            strokeWidth = 2.dp
+                        )
+                        Spacer(Modifier.size(8.dp))
+                        Text(strings.deletingEventLabel, fontWeight = FontWeight.Bold)
+                    } else {
+                        Text(
+                            text = if (isHost) strings.deleteEventAction else strings.removeRollAction,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
             }
         )

@@ -32,11 +32,13 @@ class UploadQueueManager(
     private val dao: PendingShotDao,
     private val repository: SnapRollRepository,
     private val userId: String,
-    private val scope: CoroutineScope
+    private val scope: CoroutineScope,
+    private val onEventDeletedDetected: (String) -> Unit = {}
 ) {
     private val syncMutex = Mutex()
     private var loopJob: Job? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private val deletedEventCodes = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     private val _isOnline = MutableStateFlow(checkCurrentConnectivity())
     val isOnline: StateFlow<Boolean> = _isOnline.asStateFlow()
@@ -66,10 +68,29 @@ class UploadQueueManager(
 
     fun triggerImmediateSync() {
         scope.launch(Dispatchers.IO) {
-            if (!syncMutex.isLocked) {
-                dao.resetFailedForRetry(userId)
-            }
+            runCatching { dao.resetFailedForRetry(userId) }
             processDueUploads()
+        }
+    }
+
+    fun markEventActive(eventCode: String) {
+        val normalized = SnapRollRepository.normalizeEventCode(eventCode)
+        if (normalized.isNotBlank()) {
+            deletedEventCodes.remove(normalized)
+        }
+    }
+
+    suspend fun cancelAndDeleteEventShots(eventCode: String) {
+        val normalized = SnapRollRepository.normalizeEventCode(eventCode)
+        if (normalized.isBlank()) return
+        deletedEventCodes.add(normalized)
+        withContext(Dispatchers.IO) {
+            val localShots = runCatching { dao.getEventShotsOnce(normalized, userId) }.getOrDefault(emptyList())
+            localShots.forEach { shot ->
+                runCatching { File(shot.thumbLocalPath).delete() }
+                runCatching { File(shot.fullLocalPath).delete() }
+            }
+            runCatching { dao.deleteByEventCode(normalized, userId) }
         }
     }
 
@@ -85,6 +106,7 @@ class UploadQueueManager(
     }
 
     suspend fun enqueueAndSync(entity: PendingShotEntity) {
+        deletedEventCodes.remove(SnapRollRepository.normalizeEventCode(entity.eventCode))
         withContext(Dispatchers.IO) {
             dao.upsert(entity)
         }
@@ -109,6 +131,13 @@ class UploadQueueManager(
                 _isSyncing.value = true
                 for (shot in due) {
                     if (!_isOnline.value) break
+                    val normCode = SnapRollRepository.normalizeEventCode(shot.eventCode)
+                    if (normCode in deletedEventCodes) {
+                        runCatching { File(shot.thumbLocalPath).delete() }
+                        runCatching { File(shot.fullLocalPath).delete() }
+                        runCatching { dao.deleteByPhotoId(shot.photoId) }
+                        continue
+                    }
                     uploadSingleShot(shot)
                 }
             } while (queueDirty && _isOnline.value)
@@ -123,6 +152,14 @@ class UploadQueueManager(
     }
 
     private suspend fun uploadSingleShot(shot: PendingShotEntity) {
+        val normCode = SnapRollRepository.normalizeEventCode(shot.eventCode)
+        if (normCode in deletedEventCodes) {
+            runCatching { File(shot.thumbLocalPath).delete() }
+            runCatching { File(shot.fullLocalPath).delete() }
+            runCatching { dao.deleteByPhotoId(shot.photoId) }
+            return
+        }
+
         dao.updateUploadState(
             photoId = shot.photoId,
             status = ShotUploadStatus.UPLOADING,
@@ -168,6 +205,13 @@ class UploadQueueManager(
             height = shot.height
         )
 
+        if (normCode in deletedEventCodes) {
+            runCatching { thumbFile.delete() }
+            runCatching { fullFile.delete() }
+            runCatching { dao.deleteByPhotoId(shot.photoId) }
+            return
+        }
+
         if (result.isSuccess) {
             dao.updateUploadState(
                 photoId = shot.photoId,
@@ -177,8 +221,24 @@ class UploadQueueManager(
                 lastError = null
             )
         } else {
-            val errMsg = result.exceptionOrNull()?.localizedMessage ?: "Network retry scheduled"
-            val isTerminal = errMsg.contains("EVENT_DELETED", ignoreCase = true)
+            val rawErr = result.exceptionOrNull()?.localizedMessage?.trim().orEmpty()
+            val isTerminalDeleted = rawErr.contains("EVENT_DELETED", ignoreCase = true)
+            if (isTerminalDeleted) {
+                cancelAndDeleteEventShots(normCode)
+                onEventDeletedDetected(normCode)
+                return
+            }
+
+            val friendlyErr = when {
+                rawErr.contains("PERMISSION_DENIED", ignoreCase = true) ->
+                    "Upload permission denied — tap Retry to refresh access"
+                rawErr.contains("UNAVAILABLE", ignoreCase = true) ||
+                    rawErr.contains("DEADLINE_EXCEEDED", ignoreCase = true) ||
+                    rawErr.contains("timed out", ignoreCase = true) ->
+                    "Network unstable — auto-retrying soon"
+                rawErr.isBlank() -> "Upload interrupted — scheduled for retry"
+                else -> rawErr.take(140)
+            }
             val nextRetryCount = shot.retryCount + 1
             // Exponential backoff: 2s, 4s, 8s, 16s, 32s (capped at 60s)
             val backoffMs = min(60_000L, (2_000.0 * 2.0.pow((nextRetryCount - 1).coerceAtMost(5))).toLong())
@@ -186,8 +246,8 @@ class UploadQueueManager(
                 photoId = shot.photoId,
                 status = ShotUploadStatus.FAILED,
                 retryCount = nextRetryCount,
-                nextRetryAtMs = if (isTerminal) Long.MAX_VALUE else System.currentTimeMillis() + backoffMs,
-                lastError = if (isTerminal) "Event roll was deleted" else errMsg
+                nextRetryAtMs = System.currentTimeMillis() + backoffMs,
+                lastError = friendlyErr
             )
         }
     }

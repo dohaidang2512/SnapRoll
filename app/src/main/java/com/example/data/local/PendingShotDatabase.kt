@@ -70,7 +70,7 @@ interface PendingShotDao {
         lastError: String?
     )
 
-    @Query("UPDATE pending_shots SET status = 'PENDING', nextRetryAtMs = 0 WHERE guestUid = :guestUid AND status IN ('FAILED', 'UPLOADING')")
+    @Query("UPDATE pending_shots SET status = 'PENDING', retryCount = 0, nextRetryAtMs = 0, lastError = NULL WHERE guestUid = :guestUid AND status IN ('FAILED', 'UPLOADING')")
     suspend fun resetFailedForRetry(guestUid: String)
 
     @Query("UPDATE pending_shots SET status = 'PENDING', nextRetryAtMs = 0 WHERE guestUid = :guestUid AND status = 'UPLOADING'")

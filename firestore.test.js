@@ -909,3 +909,137 @@ test("Zero-cost Firestore-native compressed upload (thumbBase64 + fullBase64 + u
   batch.update(guestRef, { shotsTaken: 1, updatedAt: pastDate(3000) });
   await assertSucceeds(batch.commit());
 });
+
+test("Host can delete guest docs and full event tree; outsider cannot delete guest docs; guest can remove stale joinedEvents", async () => {
+  await seedEventAndGuest();
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db
+      .collection("events")
+      .doc(EVENT_CODE)
+      .collection("photos")
+      .doc(PHOTO_ID)
+      .set(makePhotoPayload(GUEST_UID));
+    await db
+      .collection("events")
+      .doc(EVENT_CODE)
+      .collection("photoPayloads")
+      .doc(PHOTO_ID)
+      .set(makeFullResPayload(GUEST_UID));
+    await db
+      .collection("users")
+      .doc(GUEST_UID)
+      .collection("joinedEvents")
+      .doc(EVENT_CODE)
+      .set({
+        eventCode: EVENT_CODE,
+        title: "Midnight Rooftop Roll",
+        nickname: "Bob",
+        role: "GUEST",
+        createdAt: pastDate(4000),
+        updatedAt: pastDate(4000),
+      });
+    await db
+      .collection("users")
+      .doc(HOST_UID)
+      .collection("joinedEvents")
+      .doc(EVENT_CODE)
+      .set({
+        eventCode: EVENT_CODE,
+        title: "Midnight Rooftop Roll",
+        nickname: "Alice",
+        role: "HOST",
+        createdAt: pastDate(4000),
+        updatedAt: pastDate(4000),
+      });
+  });
+
+  const hostDb = testEnv.authenticatedContext(HOST_UID).firestore();
+  const guestDb = testEnv.authenticatedContext(GUEST_UID).firestore();
+  const outsiderDb = testEnv.authenticatedContext(OUTSIDER_UID).firestore();
+  const eventRef = hostDb.collection("events").doc(EVENT_CODE);
+
+  // Outsider cannot delete existing guest doc
+  await assertFails(
+    outsiderDb.collection("events").doc(EVENT_CODE).collection("guests").doc(GUEST_UID).delete()
+  );
+
+  // Host can list and delete photos, payloads, guests, event doc, and own joinedEvents
+  const delPhotoBatch = hostDb.batch();
+  delPhotoBatch.delete(eventRef.collection("photos").doc(PHOTO_ID));
+  delPhotoBatch.delete(eventRef.collection("photoPayloads").doc(PHOTO_ID));
+  await assertSucceeds(delPhotoBatch.commit());
+
+  const guestDocs = await assertSucceeds(
+    eventRef.collection("guests").where("hostUid", "==", HOST_UID).get()
+  );
+  const delGuestBatch = hostDb.batch();
+  guestDocs.forEach((docSnap) => delGuestBatch.delete(docSnap.ref));
+  await assertSucceeds(delGuestBatch.commit());
+
+  await assertSucceeds(eventRef.delete());
+  await assertSucceeds(
+    hostDb.collection("users").doc(HOST_UID).collection("joinedEvents").doc(EVENT_CODE).delete()
+  );
+
+  // Guest device automatically cleans up stale joinedEvents/{eventCode} after event deletion
+  await assertSucceeds(
+    guestDb.collection("users").doc(GUEST_UID).collection("joinedEvents").doc(EVENT_CODE).delete()
+  );
+});
+
+test("Decoupled 3-doc core photo upload succeeds when counters are skipped and fails after event deletion", async () => {
+  await seedEventAndGuest();
+  const hostDb = testEnv.authenticatedContext(HOST_UID).firestore();
+  const guestDb = testEnv.authenticatedContext(GUEST_UID).firestore();
+
+  const eventRef = guestDb.collection("events").doc(EVENT_CODE);
+  const photoRef = eventRef.collection("photos").doc(PHOTO_ID);
+  const payloadRef = eventRef.collection("photoPayloads").doc(PHOTO_ID);
+  const userPhotoRef = guestDb.collection("users").doc(GUEST_UID).collection("photos").doc(PHOTO_ID);
+
+  // Core 3-doc upload without counter updates succeeds
+  const coreBatch = guestDb.batch();
+  coreBatch.set(photoRef, makePhotoPayload(GUEST_UID, { thumbBase64: SAMPLE_THUMB, mimeType: "image/webp", width: 960, height: 1280, byteSize: 210000 }));
+  coreBatch.set(payloadRef, makeFullResPayload(GUEST_UID, { mimeType: "image/webp", byteSize: 210000 }));
+  coreBatch.set(userPhotoRef, {
+    photoId: PHOTO_ID,
+    eventCode: EVENT_CODE,
+    guestUid: GUEST_UID,
+    hostUid: HOST_UID,
+    preset: "RUBY_NOIR",
+    shotNumber: 1,
+    thumbBase64: SAMPLE_THUMB,
+    payloadPath: `events/${EVENT_CODE}/photoPayloads/${PHOTO_ID}`,
+    mimeType: "image/webp",
+    byteSize: 210000,
+    width: 960,
+    height: 1280,
+    createdAt: pastDate(4000),
+  });
+  await assertSucceeds(coreBatch.commit());
+
+  // After host deletes event, subsequent core uploads from guest must fail
+  await assertSucceeds(hostDb.collection("events").doc(EVENT_CODE).delete());
+  const secondPhotoId = `${PHOTO_ID}_2`;
+  const deletedBatch = guestDb.batch();
+  deletedBatch.set(eventRef.collection("photos").doc(secondPhotoId), makePhotoPayload(GUEST_UID));
+  deletedBatch.set(eventRef.collection("photoPayloads").doc(secondPhotoId), makeFullResPayload(GUEST_UID));
+  deletedBatch.set(guestDb.collection("users").doc(GUEST_UID).collection("photos").doc(secondPhotoId), {
+    photoId: secondPhotoId,
+    eventCode: EVENT_CODE,
+    guestUid: GUEST_UID,
+    hostUid: HOST_UID,
+    preset: "RUBY_NOIR",
+    shotNumber: 2,
+    thumbBase64: SAMPLE_THUMB,
+    payloadPath: `events/${EVENT_CODE}/photoPayloads/${secondPhotoId}`,
+    mimeType: "image/webp",
+    byteSize: 210000,
+    width: 960,
+    height: 1280,
+    createdAt: pastDate(3000),
+  });
+  await assertFails(deletedBatch.commit());
+});
+

@@ -754,6 +754,7 @@ fun EventPassQrDialog(
 fun HostConsoleBottomSheet(
     event: EventDoc,
     state: HostConsoleState,
+    isDeletingEvent: Boolean = false,
     onDismiss: () -> Unit,
     onVerifyPin: (String) -> Unit,
     onSetRevealMode: (RevealMode, Int) -> Unit,
@@ -771,6 +772,14 @@ fun HostConsoleBottomSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var pendingExportAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
+    var deleteTriggeredInSheet by remember { mutableStateOf(false) }
+
+    androidx.compose.runtime.LaunchedEffect(isDeletingEvent) {
+        if (deleteTriggeredInSheet && !isDeletingEvent) {
+            showDeleteConfirm = false
+            deleteTriggeredInSheet = false
+        }
+    }
 
     val notifLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -808,7 +817,7 @@ fun HostConsoleBottomSheet(
     }
 
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!isDeletingEvent) onDismiss() },
         sheetState = sheetState,
         containerColor = SmokedCarbon,
         contentColor = PureFrost
@@ -1292,7 +1301,7 @@ fun HostConsoleBottomSheet(
 
     if (showDeleteConfirm) {
         AlertDialog(
-            onDismissRequest = { showDeleteConfirm = false },
+            onDismissRequest = { if (!isDeletingEvent) showDeleteConfirm = false },
             containerColor = SmokedCarbon,
             titleContentColor = PureFrost,
             textContentColor = SilverMist,
@@ -1313,6 +1322,7 @@ fun HostConsoleBottomSheet(
             dismissButton = {
                 TextButton(
                     onClick = { showDeleteConfirm = false },
+                    enabled = !isDeletingEvent,
                     modifier = Modifier.testTag("host_cancel_delete_event_button")
                 ) {
                     Text(strings.cancelButton, color = SilverMist)
@@ -1321,9 +1331,10 @@ fun HostConsoleBottomSheet(
             confirmButton = {
                 Button(
                     onClick = {
-                        showDeleteConfirm = false
+                        deleteTriggeredInSheet = true
                         onDeleteEvent()
                     },
+                    enabled = !isDeletingEvent,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = CrimsonError,
                         contentColor = PureFrost
@@ -1331,7 +1342,17 @@ fun HostConsoleBottomSheet(
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.testTag("host_confirm_delete_event_button")
                 ) {
-                    Text(strings.deleteEventAction, fontWeight = FontWeight.Bold)
+                    if (isDeletingEvent) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            color = PureFrost,
+                            strokeWidth = 2.dp
+                        )
+                        Spacer(Modifier.size(8.dp))
+                        Text(strings.deletingEventLabel, fontWeight = FontWeight.Bold)
+                    } else {
+                        Text(strings.deleteEventAction, fontWeight = FontWeight.Bold)
+                    }
                 }
             }
         )

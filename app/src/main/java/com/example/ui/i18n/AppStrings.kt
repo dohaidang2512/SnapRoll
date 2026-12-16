@@ -201,7 +201,9 @@ data class AppStrings(
     val searchRollsPlaceholder: String,
     val noMatchingRolls: String,
     // Double-Tap Camera Flip
-    val doubleTapFlipHint: String
+    val doubleTapFlipHint: String,
+    val deletingEventLabel: String,
+    val eventDeletedNotice: (String) -> String
 )
 
 val EnglishStrings = AppStrings(
@@ -384,7 +386,9 @@ val EnglishStrings = AppStrings(
     filterJoinedRolls = { n -> "Joined ($n)" },
     searchRollsPlaceholder = "Search by title or event code…",
     noMatchingRolls = "No event rolls match your filter or search.",
-    doubleTapFlipHint = "Double-tap to flip"
+    doubleTapFlipHint = "Double-tap to flip",
+    deletingEventLabel = "Deleting…",
+    eventDeletedNotice = { code -> "Event roll $code was deleted by the host" }
 )
 
 val VietnameseStrings = AppStrings(
@@ -567,7 +571,9 @@ val VietnameseStrings = AppStrings(
     filterJoinedRolls = { n -> "Đã tham gia ($n)" },
     searchRollsPlaceholder = "Tìm theo tên sự kiện hoặc mã…",
     noMatchingRolls = "Không tìm thấy cuộn phim nào khớp bộ lọc.",
-    doubleTapFlipHint = "Chạm đúp đổi cam"
+    doubleTapFlipHint = "Chạm đúp đổi cam",
+    deletingEventLabel = "Đang xoá…",
+    eventDeletedNotice = { code -> "Chủ tiệc đã xoá cuộn sự kiện $code" }
 )
 
 fun stringsFor(language: AppLanguage): AppStrings = when (language) {

@@ -73,7 +73,7 @@ object FilmProcessor {
                 tempFile.outputStream().use { out -> input.copyTo(out) }
             } ?: return@withContext null
             val bitmap = decodeOrientedBitmap(tempFile, COVER_MAX_EDGE, mirrorHorizontally = false)
-            val (bytes, _) = compressUnderBudget(
+            val compressed = compressUnderBudget(
                 bitmap = bitmap,
                 startQuality = 82,
                 minQuality = 46,
@@ -81,7 +81,7 @@ object FilmProcessor {
                 preferWebP = false
             )
             bitmap.recycle()
-            Base64.encodeToString(bytes, Base64.NO_WRAP)
+            Base64.encodeToString(compressed.bytes, Base64.NO_WRAP)
         } catch (_: Exception) {
             null
         } finally {
@@ -111,32 +111,32 @@ object FilmProcessor {
 
         val thumbBitmap = createThumbnailBitmap(gradedFull, THUMB_WIDTH)
 
-        val (fullBytes, fullMime) = compressUnderBudget(
+        val fullCompressed = compressUnderBudget(
             bitmap = gradedFull,
             startQuality = 82,
             minQuality = 44,
             maxBytes = FULL_MAX_RAW_BYTES,
             preferWebP = true
         )
-        val (thumbBytes, thumbMime) = compressUnderBudget(
+        val thumbCompressed = compressUnderBudget(
             bitmap = thumbBitmap,
             startQuality = 76,
             minQuality = 42,
             maxBytes = THUMB_MAX_RAW_BYTES,
-            preferWebP = (fullMime == "image/webp")
+            preferWebP = (fullCompressed.mimeType == "image/webp")
         )
 
-        val fullExt = if (fullMime == "image/webp") "webp" else "jpg"
-        val thumbExt = if (thumbMime == "image/webp") "webp" else "jpg"
+        val fullExt = if (fullCompressed.mimeType == "image/webp") "webp" else "jpg"
+        val thumbExt = if (thumbCompressed.mimeType == "image/webp") "webp" else "jpg"
         val cacheDir = File(context.filesDir, "snaproll_cache").apply { mkdirs() }
         val fullFile = File(cacheDir, "${photoId}_full.$fullExt")
         val thumbFile = File(cacheDir, "${photoId}_thumb.$thumbExt")
 
-        fullFile.writeBytes(fullBytes)
-        thumbFile.writeBytes(thumbBytes)
+        fullFile.writeBytes(fullCompressed.bytes)
+        thumbFile.writeBytes(thumbCompressed.bytes)
 
-        val finalWidth = gradedFull.width
-        val finalHeight = gradedFull.height
+        val finalWidth = fullCompressed.width.coerceIn(64, 4096)
+        val finalHeight = fullCompressed.height.coerceIn(64, 4096)
         val aspectRatio = (finalWidth.toFloat() / finalHeight.toFloat()).coerceIn(0.45f, 2.2f)
 
         thumbBitmap.recycle()
@@ -146,8 +146,8 @@ object FilmProcessor {
         ProcessedFilmResult(
             thumbLocalPath = thumbFile.absolutePath,
             fullLocalPath = fullFile.absolutePath,
-            mimeType = fullMime,
-            byteSize = fullBytes.size,
+            mimeType = fullCompressed.mimeType,
+            byteSize = fullCompressed.bytes.size,
             width = finalWidth,
             height = finalHeight,
             aspectRatio = aspectRatio,
@@ -383,35 +383,51 @@ object FilmProcessor {
         return Bitmap.createScaledBitmap(full, targetWidth, targetH, true)
     }
 
+    private data class CompressedImage(
+        val bytes: ByteArray,
+        val mimeType: String,
+        val width: Int,
+        val height: Int
+    )
+
     private fun compressUnderBudget(
         bitmap: Bitmap,
         startQuality: Int,
         minQuality: Int,
         maxBytes: Int,
         preferWebP: Boolean = true
-    ): Pair<ByteArray, String> {
-        var working = bitmap
-        var ownsWorking = false
+    ): CompressedImage {
         val stream = ByteArrayOutputStream()
         val formats = if (preferWebP) {
             listOf(preferredLossyWebPFormat() to "image/webp", Bitmap.CompressFormat.JPEG to "image/jpeg")
         } else {
             listOf(Bitmap.CompressFormat.JPEG to "image/jpeg")
         }
-        try {
-            for ((format, mime) in formats) {
-                repeat(4) { attempt ->
-                    var quality = if (attempt == 0) startQuality else (startQuality - 6).coerceAtLeast(minQuality)
-                    while (quality >= minQuality) {
+        var best: CompressedImage? = null
+        for ((format, mime) in formats) {
+            var working = bitmap
+            var ownsWorking = false
+            try {
+                repeat(7) { attempt ->
+                    val floorQuality = if (attempt >= 3) min(minQuality, 30) else minQuality
+                    var quality = if (attempt == 0) startQuality else (startQuality - 6).coerceAtLeast(floorQuality)
+                    while (quality >= floorQuality) {
                         stream.reset()
                         val ok = runCatching { working.compress(format, quality, stream) }.getOrDefault(false)
-                        if (ok && stream.size() in 1..maxBytes) {
-                            return stream.toByteArray() to mime
+                        if (ok && stream.size() > 0) {
+                            val candidateBytes = stream.toByteArray()
+                            if (best == null || candidateBytes.size < best!!.bytes.size) {
+                                best = CompressedImage(candidateBytes, mime, working.width, working.height)
+                            }
+                            if (candidateBytes.size <= maxBytes) {
+                                return CompressedImage(candidateBytes, mime, working.width, working.height)
+                            }
                         }
                         quality -= 8
                     }
-                    val nextW = (working.width * 0.8f).roundToInt().coerceAtLeast(160)
-                    val nextH = (working.height * 0.8f).roundToInt().coerceAtLeast(160)
+                    val nextW = (working.width * 0.8f).roundToInt().coerceAtLeast(64)
+                    val nextH = (working.height * 0.8f).roundToInt().coerceAtLeast(64)
+                    if (nextW == working.width && nextH == working.height) return@repeat
                     val scaled = Bitmap.createScaledBitmap(working, nextW, nextH, true)
                     if (ownsWorking && working !== bitmap) {
                         working.recycle()
@@ -419,14 +435,15 @@ object FilmProcessor {
                     working = scaled
                     ownsWorking = true
                 }
-            }
-            stream.reset()
-            working.compress(Bitmap.CompressFormat.JPEG, minQuality, stream)
-            return stream.toByteArray() to "image/jpeg"
-        } finally {
-            if (ownsWorking && working !== bitmap) {
-                working.recycle()
+            } finally {
+                if (ownsWorking && working !== bitmap) {
+                    working.recycle()
+                }
             }
         }
+        best?.let { return it }
+        stream.reset()
+        bitmap.compress(Bitmap.CompressFormat.JPEG, minQuality, stream)
+        return CompressedImage(stream.toByteArray(), "image/jpeg", bitmap.width, bitmap.height)
     }
 }

@@ -300,6 +300,7 @@ private fun SnapRollAuthenticatedApp(
     val isSelectionMode by viewModel.isSelectionMode.collectAsStateWithLifecycle()
     val selectedPhotoIds by viewModel.selectedPhotoIds.collectAsStateWithLifecycle()
     val downloadProgress by viewModel.downloadProgress.collectAsStateWithLifecycle()
+    val deletingEventCode by viewModel.deletingEventCode.collectAsStateWithLifecycle()
 
     val photoAiState by geminiViewModel.photoAiState.collectAsStateWithLifecycle()
     val eventStoryState by geminiViewModel.eventStoryState.collectAsStateWithLifecycle()
@@ -351,6 +352,7 @@ private fun SnapRollAuthenticatedApp(
                 unsyncedCount = unsyncedShots.size,
                 isOnline = isOnline,
                 isBusy = hubBusy,
+                deletingEventCode = deletingEventCode,
                 onJoinEvent = { code, nick -> viewModel.joinEvent(code, nick) },
                 onCreateEvent = { title, nick, maxShots, revealMode, delayHours, pin, coverUri, onDone ->
                     viewModel.createEvent(title, nick, maxShots, revealMode, delayHours, pin, coverUri, onDone)
@@ -564,6 +566,7 @@ private fun SnapRollAuthenticatedApp(
                 HostConsoleBottomSheet(
                     event = currentEvent,
                     state = hostConsoleState,
+                    isDeletingEvent = deletingEventCode == currentEvent.eventCode,
                     onDismiss = viewModel::closeHostConsole,
                     onVerifyPin = viewModel::verifyHostPin,
                     onSetRevealMode = viewModel::updateEventRevealMode,
@@ -572,7 +575,6 @@ private fun SnapRollAuthenticatedApp(
                     onExportZipUri = viewModel::exportAllPhotosToZip,
                     onSaveAllToGallery = viewModel::saveAllEventPhotosToGallery,
                     onDeleteEvent = {
-                        viewModel.closeHostConsole()
                         viewModel.deleteEventRoll(currentEvent.eventCode, isHost = true)
                     }
                 )

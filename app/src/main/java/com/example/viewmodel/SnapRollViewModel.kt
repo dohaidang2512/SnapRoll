@@ -26,6 +26,7 @@ import com.example.data.model.UserPreferencesDoc
 import com.example.data.remote.SnapRollRepository
 import com.example.ui.i18n.AppLanguage
 import com.example.ui.i18n.LanguagePrefs
+import com.example.ui.i18n.stringsFor
 import com.example.ui.theme.BackgroundThemeConfig
 import com.example.ui.theme.BackgroundThemePrefs
 import com.example.data.sync.UploadQueueManager
@@ -107,13 +108,17 @@ class SnapRollViewModel(
 ) : ViewModel() {
 
     private val _optimisticallyRemovedCodes = MutableStateFlow<Set<String>>(emptySet())
+    private val _deletingEventCode = MutableStateFlow<String?>(null)
+    val deletingEventCode: StateFlow<String?> = _deletingEventCode.asStateFlow()
+    private val handledDeletedCodes = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     private val uploadQueueManager = UploadQueueManager(
         context = appContext,
         dao = pendingShotDao,
         repository = repository,
         userId = currentUserId,
-        scope = viewModelScope
+        scope = viewModelScope,
+        onEventDeletedDetected = { deletedCode -> handleDeletedEventDetected(deletedCode) }
     )
 
     @Volatile
@@ -649,26 +654,38 @@ class SnapRollViewModel(
         }
     }
 
-    fun deleteEventRoll(eventCodeRaw: String, isHost: Boolean) {
+    private fun handleDeletedEventDetected(eventCodeRaw: String) {
         val code = SnapRollRepository.normalizeEventCode(eventCodeRaw)
         if (code.isBlank()) return
-        _optimisticallyRemovedCodes.update { it + code }
-        if (SnapRollRepository.normalizeEventCode(_activeEventCode.value.orEmpty()) == code) {
-            exitEvent()
-        }
+        if (!handledDeletedCodes.add(code)) return
         viewModelScope.launch {
+            uploadQueueManager.cancelAndDeleteEventShots(code)
+            repository.removeStaleJoinedEvent(code)
+            _optimisticallyRemovedCodes.update { it + code }
+            if (cachedLastEventCode == code) {
+                cachedLastEventCode = ""
+                saveLocalString(KEY_LAST_EVENT_CODE, "")
+                scheduleCloudPreferenceSync()
+            }
+            if (SnapRollRepository.normalizeEventCode(_activeEventCode.value.orEmpty()) == code) {
+                exitEvent()
+                _snackbarMessage.value = stringsFor(cachedLanguage).eventDeletedNotice(code)
+            }
+        }
+    }
+
+    fun deleteEventRoll(eventCodeRaw: String, isHost: Boolean) {
+        val code = SnapRollRepository.normalizeEventCode(eventCodeRaw)
+        if (code.isBlank() || _deletingEventCode.value != null) return
+        viewModelScope.launch {
+            _deletingEventCode.value = code
             _hubBusy.value = true
             try {
+                uploadQueueManager.cancelAndDeleteEventShots(code)
                 val result = repository.deleteEventRoll(code, deleteForEveryone = isHost)
                 if (result.isSuccess) {
-                    withContext(Dispatchers.IO) {
-                        val localShots = pendingShotDao.getEventShotsOnce(code, currentUserId)
-                        localShots.forEach { shot ->
-                            runCatching { File(shot.thumbLocalPath).delete() }
-                            runCatching { File(shot.fullLocalPath).delete() }
-                        }
-                        pendingShotDao.deleteByEventCode(code, currentUserId)
-                    }
+                    handledDeletedCodes.add(code)
+                    _optimisticallyRemovedCodes.update { it + code }
                     if (cachedLastEventCode == code) {
                         cachedLastEventCode = ""
                         saveLocalString(KEY_LAST_EVENT_CODE, "")
@@ -683,10 +700,11 @@ class SnapRollViewModel(
                         "Removed event roll $code"
                     }
                 } else {
-                    _optimisticallyRemovedCodes.update { it - code }
+                    uploadQueueManager.markEventActive(code)
                     _snackbarMessage.value = result.exceptionOrNull()?.localizedMessage ?: "Could not delete event roll"
                 }
             } finally {
+                _deletingEventCode.value = null
                 _hubBusy.value = false
             }
         }
@@ -698,6 +716,8 @@ class SnapRollViewModel(
         skipMembershipCheck: Boolean = false
     ) {
         val code = SnapRollRepository.normalizeEventCode(eventCode)
+        handledDeletedCodes.remove(code)
+        uploadQueueManager.markEventActive(code)
         _optimisticallyRemovedCodes.update { it - code }
         _activeEventCode.value = code
         if (initialEvent != null) {
@@ -722,7 +742,6 @@ class SnapRollViewModel(
 
         eventObserverJob?.cancel()
         eventObserverJob = viewModelScope.launch {
-            var sawEventDoc = initialEvent != null
             repository.observeEvent(code)
                 .catch { error ->
                     val firestoreError = generateSequence(error) { it.cause }
@@ -731,9 +750,9 @@ class SnapRollViewModel(
                     if (firestoreError == null && error is CancellationException) throw error
                     _snackbarMessage.value = (firestoreError ?: error).message ?: "Event sync interrupted"
                 }
-                .collect { doc ->
+                .collect { state ->
+                    val doc = state.event
                     if (doc != null) {
-                        sawEventDoc = true
                         _activeEvent.value = doc
                         if (doc.coverBase64.isNotBlank() && shownCoverIntroForEventCode != code) {
                             shownCoverIntroForEventCode = code
@@ -741,9 +760,19 @@ class SnapRollViewModel(
                         }
                     } else {
                         _activeEvent.value = null
-                        if (sawEventDoc && SnapRollRepository.normalizeEventCode(_activeEventCode.value.orEmpty()) == code) {
-                            exitEvent()
-                            _snackbarMessage.value = "Event roll $code was deleted"
+                        if (SnapRollRepository.normalizeEventCode(_activeEventCode.value.orEmpty()) != code) {
+                            return@collect
+                        }
+                        if (_deletingEventCode.value == code) {
+                            return@collect
+                        }
+                        val confirmedMissing = if (!state.isFromCache) {
+                            true
+                        } else {
+                            repository.checkEventExistsOnServer(code) == false
+                        }
+                        if (confirmedMissing) {
+                            handleDeletedEventDetected(code)
                         }
                     }
                 }
@@ -771,14 +800,31 @@ class SnapRollViewModel(
         }
 
         galleryLimitCount = 30L
+        guestWebServer.start()
         if (!skipMembershipCheck) {
             viewModelScope.launch {
-                repository.ensureGuestMembership(code, _savedNickname.value)
+                _galleryState.update { it.copy(isLoadingFirstPage = true, errorMessage = null) }
+                val memRes = repository.ensureGuestMembership(code, _savedNickname.value)
+                if (memRes.isFailure) {
+                    val errMsg = memRes.exceptionOrNull()?.localizedMessage.orEmpty()
+                    if (errMsg.contains("not found", ignoreCase = true) || errMsg.contains("EVENT_DELETED", ignoreCase = true)) {
+                        handleDeletedEventDetected(code)
+                        return@launch
+                    }
+                    _galleryState.update {
+                        it.copy(
+                            isLoadingFirstPage = false,
+                            errorMessage = errMsg.ifBlank { "Could not verify guest access — tap Retry" }
+                        )
+                    }
+                }
+                if (SnapRollRepository.normalizeEventCode(_activeEventCode.value.orEmpty()) == code) {
+                    startGalleryObserver()
+                }
             }
+        } else {
+            startGalleryObserver()
         }
-
-        guestWebServer.start()
-        startGalleryObserver()
     }
 
     fun exitEvent() {
@@ -999,8 +1045,30 @@ class SnapRollViewModel(
     }
 
     fun refreshGallery() {
-        if (_activeEventCode.value == null) return
-        startGalleryObserver()
+        val code = _activeEventCode.value ?: return
+        if (_guestRoll.value == null) {
+            viewModelScope.launch {
+                val memRes = repository.ensureGuestMembership(code, _savedNickname.value)
+                if (memRes.isFailure) {
+                    val errMsg = memRes.exceptionOrNull()?.localizedMessage.orEmpty()
+                    if (errMsg.contains("not found", ignoreCase = true) || errMsg.contains("EVENT_DELETED", ignoreCase = true)) {
+                        handleDeletedEventDetected(code)
+                        return@launch
+                    }
+                    _galleryState.update {
+                        it.copy(
+                            isLoadingFirstPage = false,
+                            errorMessage = errMsg.ifBlank { "Could not verify guest access — tap Retry" }
+                        )
+                    }
+                }
+                if (SnapRollRepository.normalizeEventCode(_activeEventCode.value.orEmpty()) == code) {
+                    startGalleryObserver()
+                }
+            }
+        } else {
+            startGalleryObserver()
+        }
     }
 
     fun loadMoreGallery() {

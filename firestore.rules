@@ -265,7 +265,10 @@ service cloud.firestore {
                            (incoming().diff(existing()).affectedKeys().hasOnly(['nickname', 'updatedAt']))
                          );
 
-        allow delete: if false;
+        allow delete: if isSignedIn() &&
+                         isValidEventCode(eventCode) &&
+                         isValidId(guestUid) &&
+                         (resource == null || request.auth.uid == guestUid || existing().hostUid == request.auth.uid);
       }
 
       // --- 3. Event Photos (Shared Feed Metadata & 480px Thumbnail) ---

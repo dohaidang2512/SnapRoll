@@ -43,6 +43,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CalendarToday
 import androidx.compose.material.icons.filled.CameraAlt
@@ -57,8 +59,6 @@ import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.VolumeOff
-import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -655,7 +655,7 @@ fun CameraViewfinderScreen(
                                 horizontalArrangement = Arrangement.spacedBy(5.dp)
                             ) {
                                 Icon(
-                                    imageVector = if (controls.shutterSoundEnabled) Icons.Filled.VolumeUp else Icons.Filled.VolumeOff,
+                                    imageVector = if (controls.shutterSoundEnabled) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
                                     contentDescription = stringResource(R.string.cd_shutter_sound),
                                     tint = if (controls.shutterSoundEnabled) PureFrost else SilverMist,
                                     modifier = Modifier.size(16.dp)
@@ -1007,7 +1007,6 @@ fun CameraViewfinderScreen(
                                 IconButton(
                                     onClick = { onDiscardQueuedShot(shot.photoId) },
                                     modifier = Modifier
-                                        .size(36.dp)
                                         .testTag("discard_queued_shot_${shot.photoId}")
                                 ) {
                                     Icon(
