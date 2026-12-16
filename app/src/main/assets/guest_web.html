@@ -8,6 +8,10 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%23070709'/%3E%3Ccircle cx='32' cy='34' r='16' fill='none' stroke='%23E11D48' stroke-width='5'/%3E%3Ccircle cx='32' cy='34' r='7' fill='%23FF2E54'/%3E%3Crect x='42' y='13' width='10' height='5' rx='2.5' fill='%23FF9F1C'/%3E%3C/svg%3E" />
   <title>SnapRoll — 35mm Disposable Event Camera</title>
+  <link rel="preconnect" href="https://www.gstatic.com" crossorigin />
+  <link rel="preconnect" href="https://firestore.googleapis.com" crossorigin />
+  <link rel="preconnect" href="https://identitytoolkit.googleapis.com" crossorigin />
+  <link rel="dns-prefetch" href="https://cdn.jsdelivr.net" />
   <!-- Vercel Web Analytics -->
   <script>
     window.va = window.va || function () { (window.vaq = window.vaq || []).push(arguments); };
@@ -384,6 +388,8 @@
       background: #121218; cursor: pointer; user-select: none;
       border: 1px solid var(--edge-bot); border-top-color: var(--edge-top);
       box-shadow: 0 10px 26px rgba(0,0,0,0.45);
+      content-visibility: auto;
+      contain-intrinsic-size: 180px 225px;
     }
     .photo-card.selected {
       border: 2px solid var(--accent-glow);
@@ -1621,7 +1627,18 @@
       hostPinUnlocked: false,
       hostModPhotos: [],
       hostGuestCount: 0,
+      hostTotalPhotosCount: 0,
       shownCoverForCode: null,
+      // Scale & performance caches (200+ concurrent users)
+      eventPhotoCount: 0,
+      eventPhotoCountFetchedAt: 0,
+      guestMembershipCache: new Set(),
+      fullPayloadCache: new Map(),
+      inflightFullFetches: new Map(),
+      likeLocks: new Set(),
+      galleryRenderTimer: null,
+      uploadRetryTimer: null,
+      visibilityDetachTimer: null,
       // Audio
       audioCtx: null,
       countdownTimer: null,
@@ -2136,7 +2153,20 @@
         ]);
         const app = appMod.initializeApp(FIREBASE_WEB_CONFIG);
         const auth = authMod.getAuth(app);
-        const db = fsMod.getFirestore(app, FIRESTORE_DATABASE_ID);
+        let db;
+        try {
+          db = fsMod.initializeFirestore(
+            app,
+            {
+              localCache: fsMod.persistentLocalCache({
+                tabManager: fsMod.persistentMultipleTabManager()
+              })
+            },
+            FIRESTORE_DATABASE_ID
+          );
+        } catch (_) {
+          db = fsMod.getFirestore(app, FIRESTORE_DATABASE_ID);
+        }
         state.fbAuth = auth;
         state.fbDb = db;
         state.fbMod = { ...authMod, ...fsMod };
@@ -2292,6 +2322,8 @@
       if (state.unsubGuest) { state.unsubGuest(); state.unsubGuest = null; }
       if (state.unsubPhotos) { state.unsubPhotos(); state.unsubPhotos = null; }
       if (state.lanPollTimer) { clearInterval(state.lanPollTimer); state.lanPollTimer = null; }
+      if (state.galleryRenderTimer) { clearTimeout(state.galleryRenderTimer); state.galleryRenderTimer = null; }
+      if (state.visibilityDetachTimer) { clearTimeout(state.visibilityDetachTimer); state.visibilityDetachTimer = null; }
     }
 
     function startUserCloudListeners(uid) {
@@ -2386,6 +2418,10 @@
         document.querySelectorAll(".cam-only").forEach((el) => el.classList.add("hidden"));
         document.querySelectorAll(".gal-only").forEach((el) => el.classList.remove("hidden"));
         refreshGallery();
+      } else if (state.unsubPhotos) {
+        // Detach live gallery feed when shooting or in Hub to eliminate idle listener fan-out
+        state.unsubPhotos();
+        state.unsubPhotos = null;
       }
 
       if (target === "HUB") {
@@ -2510,7 +2546,7 @@
             const evRef = doc(state.fbDb, "events", code);
             const evSnap = await getDoc(evRef);
             if (evSnap.exists() && evSnap.data().hostUid === uid) {
-              for (let g = 0; g < 10; g++) {
+              for (let g = 0; g < 150; g++) {
                 const pSnap = await getDocs(query(collection(state.fbDb, "events", code, "photos"), where("hostUid", "==", uid), limit(40)));
                 if (pSnap.empty) break;
                 const batch = writeBatch(state.fbDb);
@@ -2808,10 +2844,44 @@
       if (changed) flushUploadQueue();
     }
 
+    function scheduleRenderGallery() {
+      if (state.screen !== "GALLERY") return;
+      if (state.galleryRenderTimer) return;
+      state.galleryRenderTimer = setTimeout(() => {
+        state.galleryRenderTimer = null;
+        requestAnimationFrame(() => {
+          if (state.screen === "GALLERY") renderGallery();
+        });
+      }, 220);
+    }
+
+    async function refreshEventPhotoCount(codeOverride, force = false) {
+      const code = normalizeCode(codeOverride || state.activeEvent?.eventCode || "");
+      if (!code || !state.user || !state.fbDb || !state.fbMod) return;
+      const now = Date.now();
+      if (!force && now - state.eventPhotoCountFetchedAt < 30000) return;
+      state.eventPhotoCountFetchedAt = now;
+      try {
+        const { collection, query, where, getCountFromServer } = state.fbMod;
+        if (typeof getCountFromServer !== "function") return;
+        const countSnap = await getCountFromServer(
+          query(collection(state.fbDb, "events", code, "photos"), where("feedKey", "==", `${code}_VISIBLE`))
+        );
+        const total = Number(countSnap.data()?.count || 0);
+        if (state.activeEvent?.eventCode === code) {
+          state.eventPhotoCount = total;
+          if (state.screen === "GALLERY") scheduleRenderGallery();
+        }
+      } catch (err) {
+        console.warn("Count aggregation fallback:", err);
+      }
+    }
+
     function startGalleryPhotoListener(codeOverride) {
       if (state.unsubPhotos) { state.unsubPhotos(); state.unsubPhotos = null; }
       const code = normalizeCode(codeOverride || state.activeEvent?.eventCode || "");
       if (!code || !state.user || !state.fbDb || !state.fbMod) return;
+      if (state.screen !== "GALLERY" || isEventDeveloping()) return;
       const { collection, query, where, limit, onSnapshot } = state.fbMod;
       const col = collection(state.fbDb, "events", code, "photos");
       const cap = Math.max(20, Math.min(200, Number(state.galleryLimit) || 30));
@@ -2834,9 +2904,12 @@
               status: "UPLOADED"
             };
           });
+          if (state.filter !== "MY_ROLL" && snap.docs.length > state.eventPhotoCount) {
+            state.eventPhotoCount = snap.docs.length;
+          }
           state.lastCursor = snap.docs[snap.docs.length - 1] || null;
           state.hasMore = snap.docs.length >= cap;
-          if (state.screen === "GALLERY") renderGallery();
+          scheduleRenderGallery();
         },
         (err) => {
           console.warn("Real-time gallery listener error:", err);
@@ -2850,6 +2923,8 @@
       state.activeEvent = null;
       state.guestRoll = null;
       state.remotePhotos = [];
+      state.eventPhotoCount = 0;
+      state.eventPhotoCountFetchedAt = 0;
       state.galleryLimit = 30;
       state.lastCursor = null;
       state.hasMore = false;
@@ -2861,17 +2936,20 @@
         await fetchLanEvent();
         await fetchLanGallery();
         state.lanPollTimer = setInterval(() => {
-          if (state.lanMode && state.screen === "GALLERY") {
+          if (state.lanMode && state.screen === "GALLERY" && !document.hidden) {
             fetchLanEvent();
             fetchLanGallery();
           }
-        }, 5000);
+        }, 6000);
         maybeShowEventCoverSplash();
       } else if (state.user && state.fbDb && state.fbMod) {
         const { doc, onSnapshot } = state.fbMod;
         const uid = state.user.uid;
         ensureCloudGuestMembership(code, nickname).then((evData) => {
-          if (evData?.hostUid) adoptLocalShotsForEvent(code, evData.hostUid);
+          if (evData?.hostUid) {
+            state.guestMembershipCache.add(`${uid}_${code}`);
+            adoptLocalShotsForEvent(code, evData.hostUid);
+          }
         });
         state.unsubEvent = onSnapshot(doc(state.fbDb, "events", code), (snap) => {
           if (!snap.exists()) return;
@@ -2883,19 +2961,21 @@
           if (state.activeEvent.hostUid) {
             adoptLocalShotsForEvent(code, state.activeEvent.hostUid);
           }
-          if (prevDeveloping && !isEventDeveloping()) {
+          if (prevDeveloping && !isEventDeveloping() && state.screen === "GALLERY") {
             startGalleryPhotoListener(code);
           }
-          if (state.screen === "GALLERY") renderGallery();
+          if (state.screen === "GALLERY") scheduleRenderGallery();
           if ($("hostConsoleSheet").classList.contains("open")) renderHostConsole();
         });
         state.unsubGuest = onSnapshot(doc(state.fbDb, "events", code, "guests", uid), (snap) => {
           if (snap.exists()) {
             state.guestRoll = { id: snap.id, ...snap.data() };
+            state.guestMembershipCache.add(`${uid}_${code}`);
             updateCameraHud();
           }
         });
-        startGalleryPhotoListener(code);
+        refreshEventPhotoCount(code, true);
+        if (state.screen === "GALLERY") startGalleryPhotoListener(code);
       } else {
         const ev = state.localEvents[code] || {
           eventCode: code, title: `SnapRoll ${code}`, hostUid: "local_host", hostName: nickname || "Guest",
@@ -3237,13 +3317,27 @@
     }
 
     let syncingQueue = false;
-    async function flushUploadQueue() {
+    function scheduleUploadRetry(delayMs) {
+      if (state.uploadRetryTimer) return;
+      const wait = Math.max(800, Math.min(35000, delayMs));
+      state.uploadRetryTimer = setTimeout(() => {
+        state.uploadRetryTimer = null;
+        flushUploadQueue();
+      }, wait);
+    }
+
+    async function flushUploadQueue(forceImmediate = false) {
       if (syncingQueue) return;
+      const now = Date.now();
       // Venue Wi-Fi LAN upload bridge (Host Android phone -> Firestore)
       if (state.lanMode) {
-        const pendingLan = state.localShots.filter((x) => x.status === "PENDING" || x.status === "FAILED");
+        const pendingLan = state.localShots.filter((x) =>
+          (x.status === "PENDING" || x.status === "FAILED") &&
+          (forceImmediate || !x.nextRetryAt || x.nextRetryAt <= now)
+        );
         if (pendingLan.length === 0) return;
         syncingQueue = true;
+        let earliestRetry = Infinity;
         try {
           for (const shot of pendingLan) {
             try {
@@ -3266,10 +3360,16 @@
               if (!res.ok || !data.ok) throw new Error(data.error || "LAN upload failed");
               shot.status = "UPLOADED";
               shot.lastError = "";
+              shot.retryCount = 0;
+              shot.nextRetryAt = 0;
               await idbPutShot(shot);
             } catch (err) {
               shot.status = "FAILED";
               shot.lastError = err?.message || "LAN upload failed";
+              shot.retryCount = Math.min(6, Number(shot.retryCount || 0) + 1);
+              const backoff = Math.min(30000, 1200 * Math.pow(2, shot.retryCount - 1)) + Math.floor(Math.random() * 1500);
+              shot.nextRetryAt = Date.now() + backoff;
+              earliestRetry = Math.min(earliestRetry, backoff);
               await idbPutShot(shot);
             }
           }
@@ -3277,52 +3377,81 @@
           syncingQueue = false;
           updateCameraHud();
           if (state.screen === "GALLERY") await fetchLanGallery();
+          if (earliestRetry < Infinity) scheduleUploadRetry(earliestRetry);
         }
         return;
       }
 
       if (!navigator.onLine || !state.user || !state.fbDb || !state.fbMod) return;
-      const pending = state.localShots.filter((x) => x.status === "PENDING" || x.status === "FAILED");
-      if (pending.length === 0) return;
+      const pending = state.localShots.filter((x) =>
+        (x.status === "PENDING" || x.status === "FAILED") &&
+        (forceImmediate || !x.nextRetryAt || x.nextRetryAt <= now)
+      );
+      if (pending.length === 0) {
+        const upcoming = state.localShots
+          .filter((x) => x.status === "FAILED" && x.nextRetryAt > now)
+          .map((x) => x.nextRetryAt - now);
+        if (upcoming.length) scheduleUploadRetry(Math.min(...upcoming));
+        return;
+      }
 
       syncingQueue = true;
+      let earliestRetry = Infinity;
       try {
         const { doc, getDoc, setDoc, writeBatch, serverTimestamp, increment } = state.fbMod;
         const uid = state.user.uid;
-        for (const shot of pending) {
-          if (shot.guestUid !== uid) continue;
+        const MAX_CONCURRENT_UPLOADS = 2;
+
+        const uploadOneShot = async (shot) => {
+          if (shot.guestUid !== uid) return;
           try {
             const evRef = doc(state.fbDb, "events", shot.eventCode);
             const photoRef = doc(state.fbDb, "events", shot.eventCode, "photos", shot.photoId);
             const payloadRef = doc(state.fbDb, "events", shot.eventCode, "photoPayloads", shot.photoId);
             const guestRef = doc(state.fbDb, "events", shot.eventCode, "guests", uid);
+            const membershipKey = `${uid}_${shot.eventCode}`;
 
-            const existsSnap = await getDoc(photoRef);
-            if (!existsSnap.exists()) {
-              let guestSnap = await getDoc(guestRef);
+            // Only run idempotency read on retries (cuts normal upload Firestore reads by 66%)
+            let alreadyExists = false;
+            if (Number(shot.retryCount || 0) > 0 || shot.status === "FAILED") {
+              const existsSnap = await getDoc(photoRef);
+              alreadyExists = existsSnap.exists();
+            }
+
+            if (!alreadyExists) {
               let resolvedHostUid = shot.hostUid;
-              if (!guestSnap.exists()) {
-                const evSnap = await getDoc(evRef);
-                if (!evSnap.exists()) throw new Error(`Event ${shot.eventCode} not found`);
-                const evData = evSnap.data();
-                resolvedHostUid = evData.hostUid || shot.hostUid;
-                await setDoc(guestRef, {
-                  guestUid: uid,
-                  eventCode: shot.eventCode,
-                  hostUid: resolvedHostUid,
-                  nickname: (shot.guestName || "Guest").slice(0, 30),
-                  shotsTaken: 0,
-                  maxShots: Math.max(1, Math.min(100, Number(evData.maxShotsPerGuest) || 27)),
-                  createdAt: serverTimestamp(),
-                  updatedAt: serverTimestamp()
-                });
-                guestSnap = await getDoc(guestRef);
-              } else if (guestSnap.data()?.hostUid) {
-                resolvedHostUid = guestSnap.data().hostUid;
-              }
-              const curTaken = Number(guestSnap.data()?.shotsTaken || 0);
-              const maxShots = Number(guestSnap.data()?.maxShots || 27);
+              let curTaken = Number(state.guestRoll?.eventCode === shot.eventCode ? (state.guestRoll?.shotsTaken || 0) : 0);
+              let maxShots = Number(state.guestRoll?.eventCode === shot.eventCode ? (state.guestRoll?.maxShots || 27) : (state.activeEvent?.maxShotsPerGuest || 27));
 
+              if (!state.guestMembershipCache.has(membershipKey) || !resolvedHostUid || resolvedHostUid === "local_host") {
+                let guestSnap = await getDoc(guestRef);
+                if (!guestSnap.exists()) {
+                  const evSnap = await getDoc(evRef);
+                  if (!evSnap.exists()) throw new Error(`Event ${shot.eventCode} not found`);
+                  const evData = evSnap.data();
+                  resolvedHostUid = evData.hostUid || shot.hostUid;
+                  maxShots = Math.max(1, Math.min(100, Number(evData.maxShotsPerGuest) || 27));
+                  await setDoc(guestRef, {
+                    guestUid: uid,
+                    eventCode: shot.eventCode,
+                    hostUid: resolvedHostUid,
+                    nickname: (shot.guestName || "Guest").slice(0, 30),
+                    shotsTaken: 0,
+                    maxShots,
+                    createdAt: serverTimestamp(),
+                    updatedAt: serverTimestamp()
+                  });
+                  curTaken = 0;
+                } else {
+                  const gd = guestSnap.data();
+                  if (gd?.hostUid) resolvedHostUid = gd.hostUid;
+                  curTaken = Number(gd?.shotsTaken || 0);
+                  maxShots = Number(gd?.maxShots || 27);
+                }
+                state.guestMembershipCache.add(membershipKey);
+              }
+
+              // Zero-contention write batch: only per-user & unique-photo docs (NEVER hot-writes events/{code})
               const batch = writeBatch(state.fbDb);
               batch.set(photoRef, {
                 eventCode: shot.eventCode,
@@ -3349,10 +3478,6 @@
                 height: Math.max(64, Math.min(4096, shot.height)),
                 createdAt: serverTimestamp()
               });
-              batch.update(evRef, {
-                totalPhotosCount: increment(1),
-                updatedAt: serverTimestamp()
-              });
               if (curTaken < maxShots) {
                 batch.update(guestRef, {
                   shotsTaken: increment(1),
@@ -3363,20 +3488,35 @@
             }
             shot.status = "UPLOADED";
             shot.lastError = "";
+            shot.retryCount = 0;
+            shot.nextRetryAt = 0;
             await idbPutShot(shot);
+            if (state.activeEvent?.eventCode === shot.eventCode) {
+              state.eventPhotoCount = Math.max(state.eventPhotoCount + 1, state.remotePhotos.length);
+            }
           } catch (err) {
             shot.status = "FAILED";
             shot.lastError = err?.message || "Upload retry pending";
+            shot.retryCount = Math.min(6, Number(shot.retryCount || 0) + 1);
+            // Exponential backoff + random jitter prevents 200-user retry storms
+            const backoff = Math.min(30000, 1200 * Math.pow(2, shot.retryCount - 1)) + Math.floor(Math.random() * 1800);
+            shot.nextRetryAt = Date.now() + backoff;
+            earliestRetry = Math.min(earliestRetry, backoff);
             await idbPutShot(shot);
-            showToast(shot.lastError);
+            if (shot.retryCount <= 2) showToast(shot.lastError);
           }
+        };
+
+        for (let i = 0; i < pending.length; i += MAX_CONCURRENT_UPLOADS) {
+          await Promise.all(pending.slice(i, i + MAX_CONCURRENT_UPLOADS).map(uploadOneShot));
         }
       } finally {
         syncingQueue = false;
         updateCameraHud();
         renderHub();
         if ($("queueSheet").classList.contains("open")) renderQueueSheet();
-        if (state.screen === "GALLERY") renderGallery();
+        if (state.screen === "GALLERY") scheduleRenderGallery();
+        if (earliestRetry < Infinity) scheduleUploadRetry(earliestRetry);
       }
     }
 
@@ -3472,6 +3612,7 @@
         return;
       }
       if (state.user && state.fbDb && state.fbMod) {
+        refreshEventPhotoCount(ev.eventCode);
         startGalleryPhotoListener(ev.eventCode);
       } else {
         state.remotePhotos = [];
@@ -3535,7 +3676,8 @@
 
       $("galTitle").textContent = state.selectionMode ? s.selectedCount(state.selectedIds.size) : (ev.title || ev.eventCode);
       $("galTitle").style.color = state.selectionMode ? "var(--accent-glow)" : "var(--text)";
-      $("galSubtitle").textContent = `${ev.eventCode} · ${s.framesCount(ev.totalPhotosCount || items.length)} · ${taken}/${maxShots}`;
+      const totalEventFrames = Math.max(Number(ev.totalPhotosCount || 0), Number(state.eventPhotoCount || 0), items.length);
+      $("galSubtitle").textContent = `${ev.eventCode} · ${s.framesCount(totalEventFrames)} · ${taken}/${maxShots}`;
       $("galFilterBadge").textContent = state.filter === "MY_ROLL" ? s.myRoll : s.allGuests;
       $("galFilterBadge").classList.toggle("hidden", state.selectionMode || isEventDeveloping());
 
@@ -3550,7 +3692,7 @@
       $("darkroomCard").classList.toggle("hidden", !locked);
       $("galleryLiveWrap").classList.toggle("hidden", locked);
       if (locked) {
-        $("darkroomFramesTag").textContent = s.framesInLab(ev.totalPhotosCount || items.length);
+        $("darkroomFramesTag").textContent = s.framesInLab(totalEventFrames);
         startDarkroomClock();
         return;
       }
@@ -3575,7 +3717,7 @@
         const presetObj = FILM_PRESETS.find((x) => x.id === item.preset);
         const presetName = presetObj ? (presetObj.id === "NO_FILTER" ? s.noFilter : presetObj.name) : "";
         card.innerHTML = `
-          <img src="${base64DataUrl(item.thumbBase64)}" loading="lazy" alt="Shot ${item.shotNumber}" />
+          <img src="${base64DataUrl(item.thumbBase64)}" loading="lazy" decoding="async" alt="Shot ${item.shotNumber}" />
           ${isSel ? '<div style="position:absolute;inset:0;background:color-mix(in srgb, var(--accent) 20%, transparent);pointer-events:none;"></div>' : ""}
           <div class="photo-card-scrim"></div>
           ${state.selectionMode ? `<div class="select-badge">${isSel ? "✓" : ""}</div>` : ""}
@@ -3662,6 +3804,8 @@
     }
 
     async function toggleLikePhoto(item) {
+      if (state.likeLocks.has(item.photoId)) return;
+      state.likeLocks.add(item.photoId);
       const wasLiked = state.likedIds.has(item.photoId);
       const shouldLike = !wasLiked;
       if (shouldLike) state.likedIds.add(item.photoId);
@@ -3670,25 +3814,25 @@
       renderGallery();
       updateLightboxLikeBtn();
 
-      if (state.lanMode && item.status === "UPLOADED") {
-        fetch("/api/like", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ photoId: item.photoId, shouldLike })
-        }).catch(() => {});
-        return;
-      }
-
-      if (item.status !== "UPLOADED" || !state.user || !state.fbDb || !state.fbMod) {
-        const local = state.localShots.find((x) => x.photoId === item.photoId);
-        if (local) {
-          local.likeCount = item.likeCount;
-          await idbPutShot(local);
-        }
-        return;
-      }
-
       try {
+        if (state.lanMode && item.status === "UPLOADED") {
+          await fetch("/api/like", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ photoId: item.photoId, shouldLike })
+          }).catch(() => {});
+          return;
+        }
+
+        if (item.status !== "UPLOADED" || !state.user || !state.fbDb || !state.fbMod) {
+          const local = state.localShots.find((x) => x.photoId === item.photoId);
+          if (local) {
+            local.likeCount = item.likeCount;
+            await idbPutShot(local);
+          }
+          return;
+        }
+
         const { doc, getDoc, writeBatch, serverTimestamp, increment } = state.fbMod;
         const uid = state.user.uid;
         const code = item.eventCode;
@@ -3712,6 +3856,8 @@
         await batch.commit();
       } catch (err) {
         console.warn("Like sync error:", err);
+      } finally {
+        state.likeLocks.delete(item.photoId);
       }
     }
 
@@ -3735,33 +3881,63 @@
       }
     }
 
+    function cacheFullPayloadLru(photoId, b64) {
+      if (!photoId || !b64) return;
+      state.fullPayloadCache.delete(photoId);
+      state.fullPayloadCache.set(photoId, b64);
+      while (state.fullPayloadCache.size > 40) {
+        const oldestKey = state.fullPayloadCache.keys().next().value;
+        state.fullPayloadCache.delete(oldestKey);
+      }
+    }
+
     async function resolveFullBase64(item) {
       if (item.fullBase64) return item.fullBase64;
+      if (state.fullPayloadCache.has(item.photoId)) {
+        const cached = state.fullPayloadCache.get(item.photoId);
+        cacheFullPayloadLru(item.photoId, cached);
+        return cached;
+      }
       const local = state.localShots.find((x) => x.photoId === item.photoId);
       if (local?.fullBase64) return local.fullBase64;
-      if (state.lanMode) {
-        try {
-          const res = await fetch(`/api/photo?id=${encodeURIComponent(item.photoId)}`, { cache: "no-store" });
-          if (res.ok) {
-            const data = await res.json();
-            if (data?.fullBase64) {
-              item.fullBase64 = data.fullBase64;
-              return item.fullBase64;
+
+      if (state.inflightFullFetches.has(item.photoId)) {
+        return state.inflightFullFetches.get(item.photoId);
+      }
+
+      const fetchPromise = (async () => {
+        if (state.lanMode) {
+          try {
+            const res = await fetch(`/api/photo?id=${encodeURIComponent(item.photoId)}`, { cache: "no-store" });
+            if (res.ok) {
+              const data = await res.json();
+              if (data?.fullBase64) {
+                cacheFullPayloadLru(item.photoId, data.fullBase64);
+                return data.fullBase64;
+              }
             }
-          }
-        } catch (_) {}
+          } catch (_) {}
+        }
+        if (state.user && state.fbDb && state.fbMod) {
+          try {
+            const { doc, getDoc } = state.fbMod;
+            const snap = await getDoc(doc(state.fbDb, "events", item.eventCode, "photoPayloads", item.photoId));
+            if (snap.exists() && snap.data().fullBase64) {
+              const full = snap.data().fullBase64;
+              cacheFullPayloadLru(item.photoId, full);
+              return full;
+            }
+          } catch (_) {}
+        }
+        return item.thumbBase64;
+      })();
+
+      state.inflightFullFetches.set(item.photoId, fetchPromise);
+      try {
+        return await fetchPromise;
+      } finally {
+        state.inflightFullFetches.delete(item.photoId);
       }
-      if (state.user && state.fbDb && state.fbMod) {
-        try {
-          const { doc, getDoc } = state.fbMod;
-          const snap = await getDoc(doc(state.fbDb, "events", item.eventCode, "photoPayloads", item.photoId));
-          if (snap.exists() && snap.data().fullBase64) {
-            item.fullBase64 = snap.data().fullBase64;
-            return item.fullBase64;
-          }
-        } catch (_) {}
-      }
-      return item.thumbBase64;
     }
 
     function setDownloadProgress(label, completed, total) {
@@ -3778,27 +3954,40 @@
       const code = state.activeEvent?.eventCode || "SNAPROLL";
       const total = photos.length;
       const zipEntries = [];
-      for (let i = 0; i < total; i++) {
-        const p = photos[i];
-        setDownloadProgress(asZip ? t().buildingZip(i + 1, total) : t().downloading(i + 1, total), i + 1, total);
-        const fullB64 = await resolveFullBase64(p);
-        if (!fullB64) continue;
-        const safeGuest = (p.guestName || "guest").replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 18);
-        const fileName = `SnapRoll_${code}_${String(p.shotNumber || i + 1).padStart(2, "0")}_${safeGuest}.jpg`;
-        const bytes = base64ToUint8Array(fullB64);
-        if (asZip) {
-          zipEntries.push({ name: fileName, bytes });
-        } else {
-          triggerBlobDownload(new Blob([bytes], { type: "image/jpeg" }), fileName);
+      let completed = 0;
+
+      if (asZip) {
+        const CONCURRENCY = 4;
+        for (let i = 0; i < total; i += CONCURRENCY) {
+          const chunk = photos.slice(i, i + CONCURRENCY);
+          await Promise.all(chunk.map(async (p, offset) => {
+            const idx = i + offset;
+            const fullB64 = await resolveFullBase64(p);
+            completed++;
+            setDownloadProgress(t().buildingZip(completed, total), completed, total);
+            if (!fullB64) return;
+            const safeGuest = (p.guestName || "guest").replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 18);
+            const fileName = `SnapRoll_${code}_${String(p.shotNumber || idx + 1).padStart(2, "0")}_${safeGuest}.jpg`;
+            zipEntries.push({ name: fileName, bytes: base64ToUint8Array(fullB64) });
+          }));
+        }
+        if (zipEntries.length) {
+          const zipBlob = buildZipBlob(zipEntries);
+          triggerBlobDownload(zipBlob, `SnapRoll_${code}_${zipEntries.length}_photos.zip`);
+          showToast(t().zipReady(zipEntries.length));
+          trackAnalytics("photos_exported", { format: "zip", count: zipEntries.length });
+        }
+      } else {
+        for (let i = 0; i < total; i++) {
+          const p = photos[i];
+          setDownloadProgress(t().downloading(i + 1, total), i + 1, total);
+          const fullB64 = await resolveFullBase64(p);
+          if (!fullB64) continue;
+          const safeGuest = (p.guestName || "guest").replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 18);
+          const fileName = `SnapRoll_${code}_${String(p.shotNumber || i + 1).padStart(2, "0")}_${safeGuest}.jpg`;
+          triggerBlobDownload(new Blob([base64ToUint8Array(fullB64)], { type: "image/jpeg" }), fileName);
           await new Promise((r) => setTimeout(r, 220));
         }
-      }
-      if (asZip && zipEntries.length) {
-        const zipBlob = buildZipBlob(zipEntries);
-        triggerBlobDownload(zipBlob, `SnapRoll_${code}_${zipEntries.length}_photos.zip`);
-        showToast(t().zipReady(zipEntries.length));
-        trackAnalytics("photos_exported", { format: "zip", count: zipEntries.length });
-      } else {
         showToast(t().savedPhotos(total));
         trackAnalytics("photos_exported", { format: "jpg", count: total });
       }
@@ -3879,22 +4068,41 @@
       if (!ev) return;
       if (state.user && state.fbDb && state.fbMod) {
         try {
-          const { collection, query, where, getDocs } = state.fbMod;
+          const { collection, query, where, limit, getDocs, getCountFromServer } = state.fbMod;
           const uid = state.user.uid;
-          const [guestsSnap, photosSnap] = await Promise.all([
-            getDocs(query(collection(state.fbDb, "events", ev.eventCode, "guests"), where("hostUid", "==", uid))),
-            getDocs(query(collection(state.fbDb, "events", ev.eventCode, "photos"), where("hostUid", "==", uid)))
-          ]);
-          state.hostGuestCount = guestsSnap.size;
-          state.hostModPhotos = photosSnap.docs.map((d) => ({
-            photoId: d.id, ...d.data(), createdAtMs: d.data().createdAt?.toMillis?.() || 0
-          })).sort((a, b) => b.createdAtMs - a.createdAtMs);
+          const guestsQ = query(collection(state.fbDb, "events", ev.eventCode, "guests"), where("hostUid", "==", uid));
+          const photosAllQ = query(collection(state.fbDb, "events", ev.eventCode, "photos"), where("hostUid", "==", uid));
+          const photosBoundedQ = query(collection(state.fbDb, "events", ev.eventCode, "photos"), where("hostUid", "==", uid), limit(60));
+
+          if (typeof getCountFromServer === "function") {
+            const [guestCountSnap, photoCountSnap, photosSnap] = await Promise.all([
+              getCountFromServer(guestsQ),
+              getCountFromServer(photosAllQ),
+              getDocs(photosBoundedQ)
+            ]);
+            state.hostGuestCount = Number(guestCountSnap.data()?.count || 0);
+            state.hostTotalPhotosCount = Number(photoCountSnap.data()?.count || photosSnap.size);
+            state.hostModPhotos = photosSnap.docs.map((d) => ({
+              photoId: d.id, ...d.data(), createdAtMs: d.data().createdAt?.toMillis?.() || 0
+            })).sort((a, b) => b.createdAtMs - a.createdAtMs);
+          } else {
+            const [guestsSnap, photosSnap] = await Promise.all([
+              getDocs(query(collection(state.fbDb, "events", ev.eventCode, "guests"), where("hostUid", "==", uid), limit(300))),
+              getDocs(photosBoundedQ)
+            ]);
+            state.hostGuestCount = guestsSnap.size;
+            state.hostTotalPhotosCount = photosSnap.size;
+            state.hostModPhotos = photosSnap.docs.map((d) => ({
+              photoId: d.id, ...d.data(), createdAtMs: d.data().createdAt?.toMillis?.() || 0
+            })).sort((a, b) => b.createdAtMs - a.createdAtMs);
+          }
         } catch (err) {
           console.warn("Host console load error:", err);
         }
       } else {
         state.hostGuestCount = 1;
         state.hostModPhotos = state.localShots.filter((x) => x.eventCode === ev.eventCode);
+        state.hostTotalPhotosCount = state.hostModPhotos.length;
       }
     }
 
@@ -3902,10 +4110,11 @@
       const s = t();
       const ev = state.activeEvent;
       if (!ev) return;
-      $("hostMetricsLine").textContent = s.hostMetrics(ev.eventCode, state.hostGuestCount, state.hostModPhotos.length);
+      const totalFrames = Math.max(Number(state.hostTotalPhotosCount || 0), state.hostModPhotos.length);
+      $("hostMetricsLine").textContent = s.hostMetrics(ev.eventCode, state.hostGuestCount, totalFrames);
       $("hostRevealStatus").textContent = isEventDeveloping() ? s.revealLocked : s.revealLive;
       $("hostRemoveCoverBtn").classList.toggle("hidden", !ev.coverBase64);
-      $("hostModHeading").textContent = s.moderation(state.hostModPhotos.length);
+      $("hostModHeading").textContent = s.moderation(totalFrames);
 
       const list = $("hostModList");
       list.innerHTML = "";
@@ -4306,7 +4515,7 @@
 
       // Queue Sheet & Cover Splash & Lightbox
       $("queueCloseBtn").onclick = () => closeSheet("queueSheet");
-      $("queueRetryBtn").onclick = () => { flushUploadQueue(); renderQueueSheet(); };
+      $("queueRetryBtn").onclick = () => { flushUploadQueue(true); renderQueueSheet(); };
       $("coverSplashStartBtn").onclick = () => $("eventCoverSplash").classList.remove("open");
       $("lbCloseBtn").onclick = () => { $("lightbox").classList.remove("open"); state.lightboxPhoto = null; };
       $("lbLikeBtn").onclick = () => { if (state.lightboxPhoto) toggleLikePhoto(state.lightboxPhoto); };
@@ -4317,11 +4526,48 @@
         $(id).onclick = (e) => { if (e.target === $(id)) closeSheet(id); };
       });
 
-      window.addEventListener("online", () => { flushUploadQueue(); renderHub(); updateCameraHud(); });
+      window.addEventListener("online", () => {
+        // Stagger reconnect flush with random jitter (0.4s-3.2s) to prevent 200-client thundering herd
+        scheduleUploadRetry(400 + Math.floor(Math.random() * 2800));
+        renderHub();
+        updateCameraHud();
+      });
       window.addEventListener("offline", () => { renderHub(); updateCameraHud(); });
+
+      // Pause live gallery snapshots when backgrounded >20s; immediately resume on return
+      document.addEventListener("visibilitychange", () => {
+        if (document.hidden) {
+          if (state.unsubPhotos && !state.visibilityDetachTimer) {
+            state.visibilityDetachTimer = setTimeout(() => {
+              state.visibilityDetachTimer = null;
+              if (document.hidden && state.unsubPhotos) {
+                state.unsubPhotos();
+                state.unsubPhotos = null;
+              }
+            }, 20000);
+          }
+        } else {
+          if (state.visibilityDetachTimer) {
+            clearTimeout(state.visibilityDetachTimer);
+            state.visibilityDetachTimer = null;
+          }
+          if (state.screen === "GALLERY" && state.activeEvent && !state.unsubPhotos && !state.lanMode) {
+            startGalleryPhotoListener(state.activeEvent.eventCode);
+            refreshEventPhotoCount(state.activeEvent.eventCode);
+          }
+          if (navigator.onLine) scheduleUploadRetry(500 + Math.floor(Math.random() * 1500));
+        }
+      });
+    }
+
+    function isLocalLanOrigin() {
+      const host = window.location.hostname || "";
+      if (window.location.protocol === "http:") return true;
+      return /^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host) || host.endsWith(".local");
     }
 
     async function detectVenueLanServer() {
+      if (!isLocalLanOrigin()) return null;
       try {
         const ctrl = new AbortController();
         const tid = setTimeout(() => ctrl.abort(), 1400);

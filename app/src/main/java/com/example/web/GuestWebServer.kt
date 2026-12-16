@@ -3,6 +3,7 @@ package com.example.web
 import android.content.Context
 import android.util.Log
 import com.example.data.model.EventDoc
+import com.example.data.model.EventPhotoDoc
 import com.example.data.remote.SnapRollRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -13,6 +14,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedInputStream
@@ -37,8 +40,16 @@ class GuestWebServer(
     private val onWebPhotoUploaded: () -> Unit
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val connectionSemaphore = Semaphore(64)
     private var serverSocket: ServerSocket? = null
     private var acceptJob: Job? = null
+
+    @Volatile
+    private var cachedGalleryCode: String = ""
+    @Volatile
+    private var cachedGalleryAtMs: Long = 0L
+    @Volatile
+    private var cachedGalleryDocs: List<EventPhotoDoc> = emptyList()
 
     private val _baseUrl = MutableStateFlow<String?>(null)
     val baseUrl: StateFlow<String?> = _baseUrl.asStateFlow()
@@ -74,7 +85,9 @@ class GuestWebServer(
                     break
                 }
                 launch {
-                    handleClient(client)
+                    connectionSemaphore.withPermit {
+                        handleClient(client)
+                    }
                 }
             }
         }
@@ -97,7 +110,7 @@ class GuestWebServer(
     private fun openAvailableSocket(startPort: Int): ServerSocket? {
         for (port in startPort..(startPort + 10)) {
             try {
-                return ServerSocket(port).apply {
+                return ServerSocket(port, 256).apply {
                     reuseAddress = true
                 }
             } catch (_: Exception) {
@@ -190,15 +203,25 @@ class GuestWebServer(
                         } else {
                             val filter = query["filter"] ?: "all"
                             val guestName = query["guestName"].orEmpty().trim()
-                            val res = repository.fetchGalleryPage(
-                                eventCode = event.eventCode,
-                                onlyMyRoll = false,
-                                hostModerationAll = false,
-                                pageSize = 40L,
-                                cursor = null
-                            )
+                            val nowMs = System.currentTimeMillis()
+                            val docs = if (cachedGalleryCode == event.eventCode && (nowMs - cachedGalleryAtMs) < 2500L) {
+                                cachedGalleryDocs
+                            } else {
+                                val res = repository.fetchGalleryPage(
+                                    eventCode = event.eventCode,
+                                    onlyMyRoll = false,
+                                    hostModerationAll = false,
+                                    pageSize = 60L,
+                                    cursor = null
+                                )
+                                val fresh = res.getOrNull()?.photos.orEmpty()
+                                cachedGalleryCode = event.eventCode
+                                cachedGalleryAtMs = nowMs
+                                cachedGalleryDocs = fresh
+                                fresh
+                            }
                             val arr = JSONArray()
-                            res.getOrNull()?.photos.orEmpty()
+                            docs
                                 .filter { doc ->
                                     filter != "mine" || guestName.isBlank() || doc.guestName.equals(guestName, ignoreCase = true)
                                 }
@@ -264,6 +287,7 @@ class GuestWebServer(
                             )
                             res.fold(
                                 onSuccess = {
+                                    cachedGalleryAtMs = 0L
                                     onWebPhotoUploaded()
                                     writeJson(output, 200, JSONObject().put("ok", true).put("photoId", photoId))
                                 },
@@ -286,6 +310,7 @@ class GuestWebServer(
                                 writeJson(output, 400, JSONObject().put("error", "Missing photoId"))
                             } else {
                                 val res = repository.toggleLike(event.eventCode, photoId, shouldLike)
+                                if (res.isSuccess) cachedGalleryAtMs = 0L
                                 writeJson(output, if (res.isSuccess) 200 else 500, JSONObject().put("ok", res.isSuccess))
                             }
                         }

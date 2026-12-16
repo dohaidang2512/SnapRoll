@@ -627,13 +627,7 @@ class SnapRollRepository(
                     "createdAt" to FieldValue.serverTimestamp()
                 )
             )
-            batch.update(
-                eventRef,
-                mapOf(
-                    "totalPhotosCount" to FieldValue.increment(1L),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            )
+            // Zero-contention write batch: never hot-write shared events/{code} document on every upload
             if (!skipGuestShotIncrement && currentShotsTaken < maxShots) {
                 batch.update(
                     guestRef,
@@ -896,7 +890,7 @@ class SnapRollRepository(
                     // Clean up event photos and full-res payloads owned/hosted by this host in small batches
                     var keepCleaning = true
                     var guard = 0
-                    while (keepCleaning && guard < 10) {
+                    while (keepCleaning && guard < 150) {
                         guard++
                         val photosSnap = eventRef.collection("photos")
                             .whereEqualTo("hostUid", uid)
