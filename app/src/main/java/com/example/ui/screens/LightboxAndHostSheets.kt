@@ -143,7 +143,8 @@ fun FullscreenLightboxOverlay(
     onCopiedAiCaption: (String) -> Unit,
     onDismiss: () -> Unit,
     onToggleLike: (GalleryPhotoItem) -> Unit,
-    onSaveToGallery: () -> Unit
+    onSaveToGallery: () -> Unit,
+    onRetryLoadFullRes: () -> Unit = {}
 ) {
     val item = state.item ?: return
     val context = LocalContext.current
@@ -247,7 +248,8 @@ fun FullscreenLightboxOverlay(
                         localFilePath = item.localThumbPath,
                         contentDescription = "Preview photo by ${item.guestName}",
                         modifier = Modifier.fillMaxSize(),
-                        contentScale = ContentScale.Fit
+                        contentScale = ContentScale.Fit,
+                        imageUrl = item.thumbUrl
                     )
                 }
             }
@@ -274,6 +276,21 @@ fun FullscreenLightboxOverlay(
                             color = PureFrost
                         )
                     }
+                }
+            } else if (fullImageBitmap == null && !state.errorMessage.isNullOrBlank()) {
+                LiquidGlassPill(
+                    onClick = onRetryLoadFullRes,
+                    deepTint = true,
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .testTag("lightbox_retry_button")
+                ) {
+                    Text(
+                        text = "${state.errorMessage} · Tap to Retry",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = CrimsonError
+                    )
                 }
             }
 
@@ -1176,7 +1193,8 @@ fun HostConsoleBottomSheet(
                                     .size(56.dp)
                                     .aspectRatio(1f)
                                     .clip(RoundedCornerShape(10.dp)),
-                                contentScale = ContentScale.Crop
+                                contentScale = ContentScale.Crop,
+                                imageUrl = photo.thumbUrl
                             )
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(

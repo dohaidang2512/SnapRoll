@@ -68,6 +68,11 @@ import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.net.HttpURLConnection
+import java.net.URL
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -305,6 +310,7 @@ private fun SnapRollAuthenticatedApp(
     var showGeminiStudio by remember { mutableStateOf(false) }
     var geminiInitialTab by remember { mutableIntStateOf(0) }
     val snackbarHostState = remember { SnackbarHostState() }
+    val uiScope = rememberCoroutineScope()
 
     LaunchedEffect(activeEventCode) {
         if (activeEventCode == null) {
@@ -463,7 +469,8 @@ private fun SnapRollAuthenticatedApp(
                     onCopiedAiCaption = { msg -> viewModel.showMessage(msg) },
                     onDismiss = viewModel::closeLightbox,
                     onToggleLike = viewModel::toggleLikePhoto,
-                    onSaveToGallery = viewModel::saveCurrentLightboxPhotoToGallery
+                    onSaveToGallery = viewModel::saveCurrentLightboxPhotoToGallery,
+                    onRetryLoadFullRes = { viewModel.openLightbox(activeItem) }
                 )
             }
 
@@ -477,36 +484,54 @@ private fun SnapRollAuthenticatedApp(
                     coachUiState = coachUiState,
                     initialTab = geminiInitialTab,
                     onGenerateRecap = {
-                        val samples = displayGalleryItems.take(4).mapNotNull { photo ->
-                            try {
-                                when {
-                                    !photo.localThumbPath.isNullOrBlank() -> BitmapFactory.decodeFile(photo.localThumbPath)
-                                    photo.thumbBase64.isNotBlank() -> {
-                                        val bytes = Base64.decode(photo.thumbBase64, Base64.DEFAULT)
-                                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                        uiScope.launch {
+                            val samples = withContext(Dispatchers.IO) {
+                                displayGalleryItems.take(4).mapNotNull { photo ->
+                                    try {
+                                        when {
+                                            !photo.localThumbPath.isNullOrBlank() -> BitmapFactory.decodeFile(photo.localThumbPath)
+                                            photo.thumbUrl.startsWith("https://", ignoreCase = true) -> {
+                                                val conn = (URL(photo.thumbUrl).openConnection() as HttpURLConnection).apply {
+                                                    connectTimeout = 10_000
+                                                    readTimeout = 10_000
+                                                    instanceFollowRedirects = true
+                                                }
+                                                try {
+                                                    if (conn.responseCode in 200..299) {
+                                                        conn.inputStream.use { BitmapFactory.decodeStream(it) }
+                                                    } else null
+                                                } finally {
+                                                    conn.disconnect()
+                                                }
+                                            }
+                                            photo.thumbBase64.isNotBlank() -> {
+                                                val bytes = Base64.decode(photo.thumbBase64, Base64.DEFAULT)
+                                                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                                            }
+                                            else -> null
+                                        }
+                                    } catch (_: Exception) {
+                                        null
                                     }
-                                    else -> null
                                 }
-                            } catch (_: Exception) {
-                                null
                             }
-                        }
-                        val presetsSummary = displayGalleryItems
-                            .groupingBy { it.preset.displayName }
-                            .eachCount()
-                            .entries
-                            .joinToString(", ") { "${it.key} (${it.value})" }
-                            .ifBlank { cameraControls.preset.displayName }
+                            val presetsSummary = displayGalleryItems
+                                .groupingBy { it.preset.displayName }
+                                .eachCount()
+                                .entries
+                                .joinToString(", ") { "${it.key} (${it.value})" }
+                                .ifBlank { cameraControls.preset.displayName }
 
-                        geminiViewModel.generateEventRecap(
-                            eventTitle = currentEvent.title,
-                            eventCode = currentEvent.eventCode,
-                            totalPhotos = displayGalleryItems.size,
-                            guestNames = displayGalleryItems.map { it.guestName },
-                            presetsSummary = presetsSummary,
-                            sampleBitmaps = samples,
-                            language = currentLanguage
-                        )
+                            geminiViewModel.generateEventRecap(
+                                eventTitle = currentEvent.title,
+                                eventCode = currentEvent.eventCode,
+                                totalPhotos = displayGalleryItems.size,
+                                guestNames = displayGalleryItems.map { it.guestName },
+                                presetsSummary = presetsSummary,
+                                sampleBitmaps = samples,
+                                language = currentLanguage
+                            )
+                        }
                     },
                     onSendCoachPrompt = { prompt ->
                         geminiViewModel.sendShotCoachMessage(

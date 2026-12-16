@@ -1,0 +1,29 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+
+    match /users/{userId}/events/{eventCode}/{fileName} {
+      // Any authenticated SnapRoll user can view/download event photos across devices
+      allow read: if request.auth != null &&
+                     userId.matches('^[a-zA-Z0-9_\\-]+$') &&
+                     eventCode.matches('^[A-Z0-9]{4,12}$');
+
+      // Only the authenticated owner can upload (max 500 KB WebP/JPEG/PNG) or delete under their UID path
+      allow create, update: if request.auth != null &&
+                               request.auth.uid == userId &&
+                               eventCode.matches('^[A-Z0-9]{4,12}$') &&
+                               fileName.matches('^[a-zA-Z0-9_\\-]+\\.(webp|jpg|jpeg)$') &&
+                               request.resource != null &&
+                               request.resource.size > 0 &&
+                               request.resource.size <= 512000 &&
+                               request.resource.contentType.matches('image/(webp|jpeg)');
+
+      allow delete: if request.auth != null &&
+                       request.auth.uid == userId &&
+                       eventCode.matches('^[A-Z0-9]{4,12}$');
+    }
+  }
+}

@@ -1,6 +1,7 @@
 package com.example.data.remote
 
 import android.content.Context
+import android.util.Base64
 import android.util.Log
 import com.example.R
 import com.example.data.model.EventDoc
@@ -20,7 +21,12 @@ import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.snapshots
+import com.google.firebase.storage.FirebaseStorage
+import com.google.firebase.storage.StorageException
+import com.google.firebase.storage.storage
+import com.google.firebase.storage.storageMetadata
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -30,7 +36,10 @@ import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import java.net.HttpURLConnection
+import java.net.URL
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Locale
@@ -43,7 +52,8 @@ data class GalleryPageResult(
 
 class SnapRollRepository(
     private val db: FirebaseFirestore,
-    private val auth: FirebaseAuth = Firebase.auth
+    private val auth: FirebaseAuth = Firebase.auth,
+    private val storage: FirebaseStorage = Firebase.storage
 ) {
     constructor(context: Context) : this(
         FirebaseFirestore.getInstance(
@@ -603,8 +613,9 @@ class SnapRollRepository(
         dateStampText: String,
         shotNumber: Int,
         aspectRatio: Double,
-        thumbBase64: String,
-        fullBase64: String,
+        thumbBytes: ByteArray,
+        fullBytes: ByteArray,
+        mimeType: String,
         width: Int,
         height: Int,
         skipGuestShotIncrement: Boolean = false
@@ -613,14 +624,23 @@ class SnapRollRepository(
         val photoPath = "events/$code/photos/$photoId"
         return try {
             val uid = requireUserId()
-            withTimeout(20_000L) {
+            val safeMime = if (mimeType == "image/webp") "image/webp" else "image/jpeg"
+            val ext = if (safeMime == "image/webp") "webp" else "jpg"
+            require(thumbBytes.isNotEmpty() && fullBytes.isNotEmpty()) {
+                "Compressed image bytes are empty"
+            }
+            require(fullBytes.size <= 512_000) {
+                "Compressed photo exceeds 500 KB limit (${fullBytes.size / 1024} KB)"
+            }
+
+            withTimeout(45_000L) {
                 val eventRef = db.collection("events").document(code)
                 val photoRef = eventRef.collection("photos").document(photoId)
                 val payloadRef = eventRef.collection("photoPayloads").document(photoId)
+                val userPhotoRef = db.collection("users").document(uid).collection("photos").document(photoId)
                 val guestRef = eventRef.collection("guests").document(uid)
 
-                // STEP 1: Ensure guest membership exists BEFORE probing photos/{photoId},
-                // because Firestore rules require isGuestOfEvent(eventCode) to read non-existent photo docs.
+                // STEP 1: Ensure guest membership exists BEFORE probing photos/{photoId} or uploading to Storage.
                 var guestSnap = guestRef.get().await()
                 if (!guestSnap.exists()) {
                     val eventSnap = eventRef.get().await()
@@ -662,12 +682,42 @@ class SnapRollRepository(
                     return@withTimeout
                 }
 
+                // STEP 3: Upload compressed thumbnail + full-res bytes to Firebase Cloud Storage under users/{uid}/events/{code}/
+                val thumbStoragePath = "users/$uid/events/$code/${photoId}_thumb.$ext"
+                val fullStoragePath = "users/$uid/events/$code/${photoId}_full.$ext"
+                val metadata = storageMetadata {
+                    contentType = safeMime
+                    cacheControl = "public, max-age=31536000, immutable"
+                    setCustomMetadata("eventCode", code)
+                    setCustomMetadata("photoId", photoId)
+                    setCustomMetadata("guestUid", uid)
+                }
+
+                val (thumbUrl, fullUrl) = coroutineScope {
+                    val thumbUpload = async {
+                        val ref = storage.reference.child(thumbStoragePath)
+                        ref.putBytes(thumbBytes, metadata).await()
+                        ref.downloadUrl.await().toString()
+                    }
+                    val fullUpload = async {
+                        val ref = storage.reference.child(fullStoragePath)
+                        ref.putBytes(fullBytes, metadata).await()
+                        ref.downloadUrl.await().toString()
+                    }
+                    thumbUpload.await() to fullUpload.await()
+                }
+
                 val safeGuestName = guestName.take(30).ifBlank { "Guest" }
                 val safePreset = if (preset in setOf("NO_FILTER", "WARM_GOLD", "CRISP_FUJI", "BW_RETRO", "RUBY_NOIR")) {
                     preset
                 } else {
                     "RUBY_NOIR"
                 }
+                val safeWidth = width.coerceIn(64, 4096).toLong()
+                val safeHeight = height.coerceIn(64, 4096).toLong()
+                val safeByteSize = fullBytes.size.toLong()
+                val safeShotNum = shotNumber.coerceIn(1, 100).toLong()
+
                 val photoData = mapOf(
                     "eventCode" to code,
                     "feedKey" to "${code}_VISIBLE",
@@ -676,9 +726,15 @@ class SnapRollRepository(
                     "guestName" to safeGuestName,
                     "preset" to safePreset,
                     "dateStampText" to dateStampText.take(16),
-                    "shotNumber" to shotNumber.coerceIn(1, 100).toLong(),
+                    "shotNumber" to safeShotNum,
                     "aspectRatio" to aspectRatio.coerceIn(0.4, 2.5),
-                    "thumbBase64" to thumbBase64,
+                    "thumbUrl" to thumbUrl,
+                    "fullUrl" to fullUrl,
+                    "storagePath" to fullStoragePath,
+                    "mimeType" to safeMime,
+                    "width" to safeWidth,
+                    "height" to safeHeight,
+                    "byteSize" to safeByteSize,
                     "likeCount" to 0L,
                     "hiddenByHost" to false,
                     "createdAt" to FieldValue.serverTimestamp(),
@@ -688,9 +744,27 @@ class SnapRollRepository(
                     "eventCode" to code,
                     "guestUid" to uid,
                     "hostUid" to resolvedHostUid,
-                    "fullBase64" to fullBase64,
-                    "width" to width.coerceIn(64, 4096).toLong(),
-                    "height" to height.coerceIn(64, 4096).toLong(),
+                    "fullUrl" to fullUrl,
+                    "storagePath" to fullStoragePath,
+                    "mimeType" to safeMime,
+                    "byteSize" to safeByteSize,
+                    "width" to safeWidth,
+                    "height" to safeHeight,
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+                val userPhotoData = mapOf(
+                    "photoId" to photoId,
+                    "eventCode" to code,
+                    "guestUid" to uid,
+                    "preset" to safePreset,
+                    "shotNumber" to safeShotNum,
+                    "fullUrl" to fullUrl,
+                    "thumbUrl" to thumbUrl,
+                    "storagePath" to fullStoragePath,
+                    "mimeType" to safeMime,
+                    "byteSize" to safeByteSize,
+                    "width" to safeWidth,
+                    "height" to safeHeight,
                     "createdAt" to FieldValue.serverTimestamp()
                 )
 
@@ -698,6 +772,14 @@ class SnapRollRepository(
                 val batch = db.batch()
                 batch.set(photoRef, photoData)
                 batch.set(payloadRef, payloadData)
+                batch.set(userPhotoRef, userPhotoData)
+                batch.update(
+                    eventRef,
+                    mapOf(
+                        "totalPhotosCount" to FieldValue.increment(1L),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
                 if (shouldIncrementGuest) {
                     batch.update(
                         guestRef,
@@ -711,11 +793,19 @@ class SnapRollRepository(
                 try {
                     batch.commit().await()
                 } catch (batchErr: FirebaseFirestoreException) {
-                    // Fallback if concurrent upload from another device pushed shotsTaken == maxShots
+                    // Fallback if concurrent upload pushed shotsTaken == maxShots
                     if (shouldIncrementGuest && batchErr.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
                         val fallbackBatch = db.batch()
                         fallbackBatch.set(photoRef, photoData)
                         fallbackBatch.set(payloadRef, payloadData)
+                        fallbackBatch.set(userPhotoRef, userPhotoData)
+                        fallbackBatch.update(
+                            eventRef,
+                            mapOf(
+                                "totalPhotosCount" to FieldValue.increment(1L),
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
                         fallbackBatch.commit().await()
                     } else {
                         throw batchErr
@@ -725,6 +815,17 @@ class SnapRollRepository(
             Result.success(Unit)
         } catch (e: TimeoutCancellationException) {
             Result.failure(IllegalStateException("Upload timed out — will retry automatically"))
+        } catch (e: StorageException) {
+            val friendly = when (e.errorCode) {
+                StorageException.ERROR_NOT_AUTHENTICATED -> "Please sign in with Google to upload photos."
+                StorageException.ERROR_NOT_AUTHORIZED -> "Cloud Storage rules denied upload for this account."
+                StorageException.ERROR_OBJECT_NOT_FOUND,
+                StorageException.ERROR_BUCKET_NOT_FOUND -> "Cloud Storage bucket is not provisioned yet in Firebase Console."
+                StorageException.ERROR_QUOTA_EXCEEDED -> "Cloud Storage quota exceeded."
+                else -> e.localizedMessage ?: "Cloud Storage upload failed"
+            }
+            Log.e(TAG, "Cloud Storage upload error (${e.errorCode}): ${e.message}", e)
+            Result.failure(IllegalStateException(friendly, e))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -795,11 +896,22 @@ class SnapRollRepository(
         }
     }
 
-    suspend fun fetchFullResBase64(eventCode: String, photoId: String): Result<String> {
+    suspend fun fetchFullResBytes(
+        eventCode: String,
+        photoId: String,
+        knownFullUrl: String = ""
+    ): Result<ByteArray> {
         val code = normalizeEventCode(eventCode)
         val path = "events/$code/photoPayloads/$photoId"
         return try {
             requireUserId()
+            val directUrl = knownFullUrl.trim()
+            if (directUrl.startsWith("https://", ignoreCase = true)) {
+                val downloaded = runCatching { downloadHttpsBytes(directUrl) }.getOrNull()
+                if (downloaded != null && downloaded.isNotEmpty()) {
+                    return Result.success(downloaded)
+                }
+            }
             val snap = db.collection("events").document(code)
                 .collection("photoPayloads").document(photoId)
                 .get()
@@ -808,16 +920,43 @@ class SnapRollRepository(
                 PhotoPayloadDoc::class.java,
                 DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
             )
-            if (doc != null && doc.fullBase64.isNotBlank()) {
-                Result.success(doc.fullBase64)
-            } else {
-                Result.failure(IllegalStateException("High-resolution film print not found"))
+            when {
+                doc != null && doc.fullUrl.startsWith("https://", ignoreCase = true) -> {
+                    val bytes = downloadHttpsBytes(doc.fullUrl)
+                    Result.success(bytes)
+                }
+                doc != null && doc.fullBase64.isNotBlank() -> {
+                    val bytes = withContext(Dispatchers.Default) {
+                        Base64.decode(doc.fullBase64, Base64.DEFAULT)
+                    }
+                    Result.success(bytes)
+                }
+                else -> Result.failure(IllegalStateException("High-resolution film print not found"))
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.GET, path)
             Result.failure(e)
+        }
+    }
+
+    private suspend fun downloadHttpsBytes(urlStr: String): ByteArray = withContext(Dispatchers.IO) {
+        require(urlStr.startsWith("https://", ignoreCase = true)) { "Only HTTPS cloud URLs are allowed" }
+        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 15_000
+            readTimeout = 20_000
+            instanceFollowRedirects = true
+            requestMethod = "GET"
+        }
+        try {
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                throw IllegalStateException("HTTP $code downloading image")
+            }
+            conn.inputStream.use { it.readBytes() }
+        } finally {
+            conn.disconnect()
         }
     }
 
@@ -1016,11 +1155,27 @@ class SnapRollRepository(
                             } else {
                                 try {
                                     val batch = db.batch()
+                                    val storagePathsToDelete = mutableListOf<String>()
                                     for (docSnap in photosSnap.documents) {
                                         batch.delete(docSnap.reference)
                                         batch.delete(eventRef.collection("photoPayloads").document(docSnap.id))
+                                        val guestUid = docSnap.getString("guestUid").orEmpty()
+                                        if (guestUid == uid) {
+                                            batch.delete(
+                                                db.collection("users").document(uid)
+                                                    .collection("photos").document(docSnap.id)
+                                            )
+                                            val storagePath = docSnap.getString("storagePath").orEmpty()
+                                            if (storagePath.isNotBlank()) {
+                                                storagePathsToDelete.add(storagePath)
+                                                storagePathsToDelete.add(storagePath.replace("_full.", "_thumb."))
+                                            }
+                                        }
                                     }
                                     withTimeout(12_000L) { batch.commit().await() }
+                                    for (sp in storagePathsToDelete) {
+                                        runCatching { storage.reference.child(sp).delete().await() }
+                                    }
                                 } catch (batchErr: Exception) {
                                     // Fallback: delete photo docs alone if any payload delete fails
                                     val photoOnlyBatch = db.batch()

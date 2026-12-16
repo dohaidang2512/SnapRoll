@@ -32,13 +32,16 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.BrokenImage
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -46,8 +49,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -61,12 +66,16 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import coil.compose.SubcomposeAsyncImage
+import coil.request.CachePolicy
+import coil.request.ImageRequest
 import com.example.R
 import com.example.media.PhotoBitmapCache
 import com.example.ui.i18n.LocalAppStrings
@@ -565,6 +574,109 @@ private fun ModeSegmentItem(
 
 @Composable
 fun DecodedPhotoImage(
+    photoId: String,
+    thumbBase64: String,
+    localFilePath: String?,
+    contentDescription: String,
+    modifier: Modifier = Modifier,
+    contentScale: ContentScale = ContentScale.Crop,
+    imageUrl: String? = null
+) {
+    val context = LocalContext.current
+    val accentGlow = LocalBackgroundTheme.current.resolvedAccentGlow()
+    val hasLocalFile = remember(localFilePath) {
+        !localFilePath.isNullOrBlank() && File(localFilePath).exists()
+    }
+    val hasRemoteUrl = remember(imageUrl) {
+        !imageUrl.isNullOrBlank() && imageUrl.startsWith("https://", ignoreCase = true)
+    }
+
+    if (!hasLocalFile && hasRemoteUrl) {
+        var retryNonce by remember(imageUrl) { mutableIntStateOf(0) }
+        val request = remember(context, imageUrl, retryNonce) {
+            ImageRequest.Builder(context)
+                .data(imageUrl)
+                .crossfade(true)
+                .diskCachePolicy(CachePolicy.ENABLED)
+                .memoryCachePolicy(CachePolicy.ENABLED)
+                .setParameter("retry_nonce", retryNonce)
+                .build()
+        }
+        SubcomposeAsyncImage(
+            model = request,
+            contentDescription = contentDescription,
+            modifier = modifier,
+            contentScale = contentScale,
+            loading = {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(GraphiteSurface),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(22.dp),
+                        color = accentGlow,
+                        strokeWidth = 2.dp
+                    )
+                }
+            },
+            error = {
+                if (thumbBase64.isNotBlank()) {
+                    DecodedLocalOrBase64Image(
+                        photoId = photoId,
+                        thumbBase64 = thumbBase64,
+                        localFilePath = null,
+                        contentDescription = contentDescription,
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = contentScale
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(GraphiteSurface)
+                            .clickable(
+                                role = Role.Button,
+                                onClickLabel = "Retry image load",
+                                onClick = { retryNonce++ }
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Refresh,
+                                contentDescription = "Retry image load",
+                                tint = SilverMist,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Text(
+                                text = "Retry",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SilverMist
+                            )
+                        }
+                    }
+                }
+            }
+        )
+    } else {
+        DecodedLocalOrBase64Image(
+            photoId = photoId,
+            thumbBase64 = thumbBase64,
+            localFilePath = localFilePath,
+            contentDescription = contentDescription,
+            modifier = modifier,
+            contentScale = contentScale
+        )
+    }
+}
+
+@Composable
+private fun DecodedLocalOrBase64Image(
     photoId: String,
     thumbBase64: String,
     localFilePath: String?,

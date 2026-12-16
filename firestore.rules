@@ -69,6 +69,10 @@ service cloud.firestore {
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
+    function isValidHttpsUrl(url) {
+      return url is string && url.size() >= 12 && url.size() <= 2048 && url.matches('^https://.*');
+    }
+
     function isValidEventPhoto(data) {
       return data.eventCode is string && isValidEventCode(data.eventCode) &&
              data.feedKey is string && data.feedKey.size() >= 5 && data.feedKey.size() <= 24 &&
@@ -79,7 +83,16 @@ service cloud.firestore {
              data.dateStampText is string && data.dateStampText.size() <= 16 &&
              data.shotNumber is int && data.shotNumber >= 1 && data.shotNumber <= 100 &&
              data.aspectRatio is number && data.aspectRatio >= 0.4 && data.aspectRatio <= 2.5 &&
-             data.thumbBase64 is string && data.thumbBase64.size() >= 10 && data.thumbBase64.size() <= 160000 &&
+             (('thumbUrl' in data && isValidHttpsUrl(data.thumbUrl)) ||
+              ('thumbBase64' in data && data.thumbBase64 is string && data.thumbBase64.size() >= 10 && data.thumbBase64.size() <= 160000)) &&
+             (!('thumbBase64' in data) || (data.thumbBase64 is string && data.thumbBase64.size() <= 160000)) &&
+             (!('thumbUrl' in data) || isValidHttpsUrl(data.thumbUrl)) &&
+             (!('fullUrl' in data) || isValidHttpsUrl(data.fullUrl)) &&
+             (!('storagePath' in data) || (data.storagePath is string && data.storagePath.size() >= 5 && data.storagePath.size() <= 512)) &&
+             (!('mimeType' in data) || data.mimeType in ['image/webp', 'image/jpeg']) &&
+             (!('width' in data) || (data.width is int && data.width >= 64 && data.width <= 4096)) &&
+             (!('height' in data) || (data.height is int && data.height >= 64 && data.height <= 4096)) &&
+             (!('byteSize' in data) || (data.byteSize is int && data.byteSize >= 1 && data.byteSize <= 512000)) &&
              data.likeCount is int && data.likeCount >= 0 &&
              data.hiddenByHost is bool &&
              ((data.hiddenByHost == false && data.feedKey == data.eventCode + '_VISIBLE') ||
@@ -92,7 +105,29 @@ service cloud.firestore {
       return data.eventCode is string && isValidEventCode(data.eventCode) &&
              data.guestUid is string && data.guestUid.size() >= 1 && data.guestUid.size() <= 128 &&
              data.hostUid is string && data.hostUid.size() >= 1 && data.hostUid.size() <= 128 &&
-             data.fullBase64 is string && data.fullBase64.size() >= 10 && data.fullBase64.size() <= 850000 &&
+             (('fullUrl' in data && isValidHttpsUrl(data.fullUrl)) ||
+              ('fullBase64' in data && data.fullBase64 is string && data.fullBase64.size() >= 10 && data.fullBase64.size() <= 850000)) &&
+             (!('fullBase64' in data) || (data.fullBase64 is string && data.fullBase64.size() <= 850000)) &&
+             (!('fullUrl' in data) || isValidHttpsUrl(data.fullUrl)) &&
+             (!('storagePath' in data) || (data.storagePath is string && data.storagePath.size() >= 5 && data.storagePath.size() <= 512)) &&
+             (!('mimeType' in data) || data.mimeType in ['image/webp', 'image/jpeg']) &&
+             (!('byteSize' in data) || (data.byteSize is int && data.byteSize >= 1 && data.byteSize <= 512000)) &&
+             data.width is int && data.width >= 64 && data.width <= 4096 &&
+             data.height is int && data.height >= 64 && data.height <= 4096 &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidUserPhoto(data, userId) {
+      return data.photoId is string && isValidId(data.photoId) &&
+             data.eventCode is string && isValidEventCode(data.eventCode) &&
+             (!('guestUid' in data) || data.guestUid == userId) &&
+             (!('preset' in data) || data.preset in ['NO_FILTER', 'WARM_GOLD', 'CRISP_FUJI', 'BW_RETRO', 'RUBY_NOIR']) &&
+             (!('shotNumber' in data) || (data.shotNumber is int && data.shotNumber >= 1 && data.shotNumber <= 100)) &&
+             isValidHttpsUrl(data.fullUrl) &&
+             isValidHttpsUrl(data.thumbUrl) &&
+             data.storagePath is string && data.storagePath.matches('^users/' + userId + '/events/' + data.eventCode + '/.*') &&
+             data.mimeType in ['image/webp', 'image/jpeg'] &&
+             data.byteSize is int && data.byteSize >= 1 && data.byteSize <= 512000 &&
              data.width is int && data.width >= 64 && data.width <= 4096 &&
              data.height is int && data.height >= 64 && data.height <= 4096 &&
              data.createdAt is timestamp && data.createdAt <= request.time;
@@ -249,15 +284,18 @@ service cloud.firestore {
                          incoming().keys().hasAll([
                            'eventCode', 'feedKey', 'guestUid', 'hostUid', 'guestName',
                            'preset', 'dateStampText', 'shotNumber', 'aspectRatio',
-                           'thumbBase64', 'likeCount', 'hiddenByHost', 'createdAt', 'updatedAt'
+                           'likeCount', 'hiddenByHost', 'createdAt', 'updatedAt'
                          ]) &&
                          incoming().keys().hasOnly([
                            'eventCode', 'feedKey', 'guestUid', 'hostUid', 'guestName',
                            'preset', 'dateStampText', 'shotNumber', 'aspectRatio',
-                           'thumbBase64', 'likeCount', 'hiddenByHost', 'createdAt', 'updatedAt'
+                           'thumbBase64', 'thumbUrl', 'fullUrl', 'storagePath',
+                           'mimeType', 'width', 'height', 'byteSize',
+                           'likeCount', 'hiddenByHost', 'createdAt', 'updatedAt'
                          ]) &&
                          incoming().eventCode == eventCode &&
                          incoming().guestUid == request.auth.uid &&
+                         (!('storagePath' in incoming()) || incoming().storagePath.matches('^users/' + request.auth.uid + '/events/' + eventCode + '/.*')) &&
                          incoming().likeCount == 0 &&
                          incoming().hiddenByHost == false &&
                          isValidEventPhoto(incoming()) &&
@@ -340,13 +378,15 @@ service cloud.firestore {
                          isValidEventCode(eventCode) &&
                          isValidId(photoId) &&
                          incoming().keys().hasAll([
-                           'eventCode', 'guestUid', 'hostUid', 'fullBase64', 'width', 'height', 'createdAt'
+                           'eventCode', 'guestUid', 'hostUid', 'width', 'height', 'createdAt'
                          ]) &&
                          incoming().keys().hasOnly([
-                           'eventCode', 'guestUid', 'hostUid', 'fullBase64', 'width', 'height', 'createdAt'
+                           'eventCode', 'guestUid', 'hostUid', 'fullBase64', 'fullUrl',
+                           'storagePath', 'mimeType', 'byteSize', 'width', 'height', 'createdAt'
                          ]) &&
                          incoming().eventCode == eventCode &&
                          incoming().guestUid == request.auth.uid &&
+                         (!('storagePath' in incoming()) || incoming().storagePath.matches('^users/' + request.auth.uid + '/events/' + eventCode + '/.*')) &&
                          isValidPhotoPayload(incoming()) &&
                          isGuestOfEvent(eventCode) &&
                          incoming().hostUid == get(/databases/$(database)/documents/events/$(eventCode)).data.hostUid;
@@ -428,6 +468,30 @@ service cloud.firestore {
                                isValidUserPreferences(incoming());
 
       allow delete: if isSignedIn() && isValidId(userId) && prefId == 'settings' && request.auth.uid == userId;
+    }
+
+    match /users/{userId}/photos/{photoId} {
+      allow get, list: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+
+      allow create: if isSignedIn() &&
+                       isValidId(userId) &&
+                       isValidId(photoId) &&
+                       request.auth.uid == userId &&
+                       incoming().keys().hasAll([
+                         'photoId', 'eventCode', 'fullUrl', 'thumbUrl', 'storagePath',
+                         'mimeType', 'byteSize', 'width', 'height', 'createdAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'photoId', 'eventCode', 'guestUid', 'preset', 'shotNumber',
+                         'fullUrl', 'thumbUrl', 'storagePath', 'mimeType', 'byteSize',
+                         'width', 'height', 'createdAt'
+                       ]) &&
+                       incoming().photoId == photoId &&
+                       isValidUserPhoto(incoming(), userId);
+
+      allow update: if false;
+
+      allow delete: if isSignedIn() && isValidId(userId) && isValidId(photoId) && request.auth.uid == userId;
     }
   }
 }

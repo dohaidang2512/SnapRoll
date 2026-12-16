@@ -5,7 +5,6 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
-import android.util.Base64
 import android.util.Log
 import com.example.data.local.PendingShotDao
 import com.example.data.local.PendingShotEntity
@@ -94,16 +93,25 @@ class UploadQueueManager(
         }
     }
 
+    @Volatile
+    private var queueDirty = false
+
     private suspend fun processDueUploads() {
-        if (!syncMutex.tryLock()) return
+        if (!syncMutex.tryLock()) {
+            queueDirty = true
+            return
+        }
         try {
-            val due = dao.getDueUploads(userId, System.currentTimeMillis())
-            if (due.isEmpty()) return
-            _isSyncing.value = true
-            for (shot in due) {
-                if (!_isOnline.value) break
-                uploadSingleShot(shot)
-            }
+            do {
+                queueDirty = false
+                val due = dao.getDueUploads(userId, System.currentTimeMillis())
+                if (due.isEmpty()) break
+                _isSyncing.value = true
+                for (shot in due) {
+                    if (!_isOnline.value) break
+                    uploadSingleShot(shot)
+                }
+            } while (queueDirty && _isOnline.value)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -138,8 +146,11 @@ class UploadQueueManager(
 
         val thumbBytes = thumbFile.readBytes()
         val fullBytes = fullFile.readBytes()
-        val thumbB64 = Base64.encodeToString(thumbBytes, Base64.NO_WRAP)
-        val fullB64 = Base64.encodeToString(fullBytes, Base64.NO_WRAP)
+        val mimeType = if (shot.fullLocalPath.endsWith(".webp", ignoreCase = true)) {
+            "image/webp"
+        } else {
+            "image/jpeg"
+        }
 
         val result = repository.uploadProcessedShot(
             photoId = shot.photoId,
@@ -150,8 +161,9 @@ class UploadQueueManager(
             dateStampText = shot.dateStampText,
             shotNumber = shot.shotNumber,
             aspectRatio = shot.aspectRatio.toDouble(),
-            thumbBase64 = thumbB64,
-            fullBase64 = fullB64,
+            thumbBytes = thumbBytes,
+            fullBytes = fullBytes,
+            mimeType = mimeType,
             width = shot.width,
             height = shot.height
         )

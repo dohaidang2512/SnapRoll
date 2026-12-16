@@ -65,7 +65,7 @@
     },
     "EventPhotoDoc": {
       "title": "EventPhotoDoc",
-      "description": "Lightweight gallery feed photo entry with 480px compressed thumbnail",
+      "description": "Lightweight gallery feed photo entry with permanent Cloud Storage URL and optional legacy Base64 thumbnail",
       "type": "object",
       "properties": {
         "eventCode": { "type": "string" },
@@ -78,6 +78,13 @@
         "shotNumber": { "type": "integer" },
         "aspectRatio": { "type": "number" },
         "thumbBase64": { "type": "string" },
+        "thumbUrl": { "type": "string" },
+        "fullUrl": { "type": "string" },
+        "storagePath": { "type": "string" },
+        "mimeType": { "type": "string", "enum": ["image/webp", "image/jpeg"] },
+        "width": { "type": "integer" },
+        "height": { "type": "integer" },
+        "byteSize": { "type": "integer" },
         "likeCount": { "type": "integer" },
         "hiddenByHost": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -93,7 +100,6 @@
         "dateStampText",
         "shotNumber",
         "aspectRatio",
-        "thumbBase64",
         "likeCount",
         "hiddenByHost",
         "createdAt",
@@ -102,18 +108,43 @@
     },
     "PhotoPayloadDoc": {
       "title": "PhotoPayloadDoc",
-      "description": "On-demand high-resolution processed photo payload fetched only for Lightbox and Bulk Export",
+      "description": "On-demand high-resolution processed photo metadata with permanent Cloud Storage URL (or legacy Base64)",
       "type": "object",
       "properties": {
         "eventCode": { "type": "string" },
         "guestUid": { "type": "string" },
         "hostUid": { "type": "string" },
         "fullBase64": { "type": "string" },
+        "fullUrl": { "type": "string" },
+        "storagePath": { "type": "string" },
+        "mimeType": { "type": "string", "enum": ["image/webp", "image/jpeg"] },
+        "byteSize": { "type": "integer" },
         "width": { "type": "integer" },
         "height": { "type": "integer" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["eventCode", "guestUid", "hostUid", "fullBase64", "width", "height", "createdAt"]
+      "required": ["eventCode", "guestUid", "hostUid", "width", "height", "createdAt"]
+    },
+    "UserPhotoDoc": {
+      "title": "UserPhotoDoc",
+      "description": "Per-user cloud photo record linking uploaded Storage URLs under the user's UID path",
+      "type": "object",
+      "properties": {
+        "photoId": { "type": "string" },
+        "eventCode": { "type": "string" },
+        "guestUid": { "type": "string" },
+        "preset": { "type": "string", "enum": ["NO_FILTER", "WARM_GOLD", "CRISP_FUJI", "BW_RETRO", "RUBY_NOIR"] },
+        "shotNumber": { "type": "integer" },
+        "fullUrl": { "type": "string" },
+        "thumbUrl": { "type": "string" },
+        "storagePath": { "type": "string" },
+        "mimeType": { "type": "string", "enum": ["image/webp", "image/jpeg"] },
+        "byteSize": { "type": "integer" },
+        "width": { "type": "integer" },
+        "height": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["photoId", "eventCode", "fullUrl", "thumbUrl", "storagePath", "mimeType", "byteSize", "width", "height", "createdAt"]
     },
     "PhotoLikeDoc": {
       "title": "PhotoLikeDoc",
@@ -207,6 +238,10 @@
     "/users/{userId}/preferences/{prefId}": {
       "schema": { "$ref": "#/entities/UserPreferencesDoc" },
       "description": "Per-user synced theme, language, camera settings, and last active event progress"
+    },
+    "/users/{userId}/photos/{photoId}": {
+      "schema": { "$ref": "#/entities/UserPhotoDoc" },
+      "description": "Per-user record of permanent Cloud Storage download URLs uploaded by the signed-in user"
     }
   }
 }

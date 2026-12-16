@@ -413,9 +413,33 @@
     }
     .photo-card img {
       width: 100%; height: 100%; object-fit: cover; display: block;
-      opacity: 0; transition: opacity 150ms ease-out;
+      opacity: 0; transition: opacity 180ms ease-out;
     }
     .photo-card img.loaded { opacity: 1; }
+    .photo-card-skeleton {
+      position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+      background: linear-gradient(135deg, rgba(255,255,255,0.03), rgba(255,255,255,0.08), rgba(255,255,255,0.03));
+      pointer-events: none; transition: opacity 180ms ease-out;
+    }
+    .photo-card-skeleton.hidden { display: none; }
+    .card-spinner {
+      width: 24px; height: 24px; border-radius: 50%;
+      border: 2.5px solid rgba(255,255,255,0.16); border-top-color: var(--accent-glow);
+      animation: spin360 0.8s linear infinite;
+    }
+    @keyframes spin360 { to { transform: rotate(360deg); } }
+    .photo-card-error {
+      position: absolute; inset: 0; z-index: 2;
+      display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px;
+      background: rgba(14, 14, 19, 0.88); color: var(--muted); padding: 12px; text-align: center;
+      font-size: 11.5px; font-weight: 600;
+    }
+    .photo-card-error.hidden { display: none; }
+    .photo-card-retry-btn {
+      padding: 6px 12px; border-radius: 999px; border: 1px solid rgba(255,255,255,0.24);
+      background: rgba(255,255,255,0.08); color: #fff; font-size: 11px; font-weight: 700;
+      cursor: pointer; min-height: 32px;
+    }
     .photo-card-scrim {
       position: absolute; left: 0; right: 0; bottom: 0; height: 86px; pointer-events: none;
       background: linear-gradient(180deg, transparent, rgba(7, 7, 9, 0.88));
@@ -1239,7 +1263,14 @@
     </div>
     <div class="lightbox-img-stage">
       <img id="lbImage" alt="Film frame" />
-      <div id="lbLoadingPill" class="pill-btn glass-deep hidden" style="position:absolute;">Loading full-res…</div>
+      <div id="lbLoadingPill" class="pill-btn glass-deep hidden" style="position:absolute; gap:8px;">
+        <span class="card-spinner" style="width:16px;height:16px;border-width:2px;"></span>
+        <span id="lbLoadingText">Loading high-res print…</span>
+      </div>
+      <div id="lbErrorBox" class="glass-deep hidden" style="position:absolute; border-radius:20px; padding:18px 20px; display:flex; flex-direction:column; align-items:center; gap:10px; max-width:280px; text-align:center;">
+        <div id="lbErrorText" style="font-size:13px; color:var(--muted);">Unable to load image.</div>
+        <button id="lbRetryBtn" class="primary-btn" style="min-height:40px; padding:0 18px; font-size:13px;" type="button">Retry</button>
+      </div>
     </div>
     <div style="display:flex; gap:10px; max-width:520px; width:100%; margin:0 auto;">
       <button id="lbLikeBtn" class="pill-btn glass" style="flex:1; min-height:50px;" type="button">♥ 0</button>
@@ -1442,7 +1473,12 @@
         enterValidCode: "Enter a 4–12 character event code",
         enterNickname: "Enter your display nickname",
         eventReadyToast: (c) => `Event ${c} ready!`,
-        deletingBtn: "Deleting…"
+        deletingBtn: "Deleting…",
+        imageLoadFailed: "Unable to load photo",
+        tapToRetry: "Retry",
+        storageUnauthorized: "Cloud Storage permission denied. Sign in again or verify Storage rules.",
+        storageBucketMissing: "Firebase Cloud Storage is not enabled for this project yet.",
+        storageQuotaExceeded: "Cloud Storage quota reached. Check Firebase project billing/quota."
       },
       vi: {
         authHeadline: "Chụp trọn đêm tiệc.\nRửa ảnh cùng nhau.",
@@ -1607,7 +1643,12 @@
         enterValidCode: "Nhập mã sự kiện từ 4–12 ký tự",
         enterNickname: "Vui lòng nhập tên hiển thị của bạn",
         eventReadyToast: (c) => `Sự kiện ${c} đã sẵn sàng!`,
-        deletingBtn: "Đang xoá…"
+        deletingBtn: "Đang xoá…",
+        imageLoadFailed: "Không thể tải ảnh",
+        tapToRetry: "Thử lại",
+        storageUnauthorized: "Không có quyền Cloud Storage. Hãy đăng nhập lại hoặc kiểm tra Storage rules.",
+        storageBucketMissing: "Firebase Cloud Storage chưa được kích hoạt trên dự án này.",
+        storageQuotaExceeded: "Đã vượt hạn mức Cloud Storage của dự án Firebase."
       }
     };
 
@@ -1667,6 +1708,7 @@
       fbReady: false,
       fbAuth: null,
       fbDb: null,
+      fbStorage: null,
       fbMod: null,
       user: null, // Firebase User or null
       guestMode: false,
@@ -1717,6 +1759,7 @@
       eventPhotoCount: 0,
       eventPhotoCountFetchedAt: 0,
       guestMembershipCache: new Set(),
+      membershipPromises: new Map(),
       fullPayloadCache: new Map(),
       thumbUrlCache: new Map(),
       fullUrlCache: new Map(),
@@ -1958,8 +2001,17 @@
 
     function formatCloudActionError(err, fallbackMsg) {
       const code = String(err?.code || "").toLowerCase();
-      if (!navigator.onLine || code === "unavailable" || code === "failed-precondition") {
+      if (!navigator.onLine || code === "unavailable" || code === "failed-precondition" || code === "storage/retry-limit-exceeded") {
         return t().networkUnavailable;
+      }
+      if (code === "storage/unauthorized" || code === "storage/unauthenticated") {
+        return t().storageUnauthorized;
+      }
+      if (code === "storage/bucket-not-found" || code === "storage/project-not-found") {
+        return t().storageBucketMissing;
+      }
+      if (code === "storage/quota-exceeded") {
+        return t().storageQuotaExceeded;
       }
       if (code === "deadline-exceeded" || String(err?.message || "").toLowerCase().includes("timed out")) {
         return t().requestTimeout;
@@ -1983,9 +2035,34 @@
       return "#" + [f(0), f(8), f(4)].map((x) => Math.round(x * 255).toString(16).padStart(2, "0")).join("");
     }
 
-    function base64DataUrl(raw) {
+    let cachedWebpSupport = null;
+    function detectWebpSupport() {
+      if (cachedWebpSupport !== null) return cachedWebpSupport;
+      try {
+        const c = document.createElement("canvas");
+        c.width = 2; c.height = 2;
+        cachedWebpSupport = c.toDataURL("image/webp").startsWith("data:image/webp");
+      } catch (_) {
+        cachedWebpSupport = false;
+      }
+      return cachedWebpSupport;
+    }
+
+    function isWebpBytes(bytes) {
+      return Boolean(
+        bytes && bytes.length >= 12 &&
+        bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 &&
+        bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50
+      );
+    }
+
+    function mimeToExtension(mime) {
+      return String(mime || "").toLowerCase().includes("webp") ? "webp" : "jpg";
+    }
+
+    function base64DataUrl(raw, mime = "image/jpeg") {
       if (!raw) return "";
-      return raw.startsWith("data:") ? raw : `data:image/jpeg;base64,${raw}`;
+      return raw.startsWith("data:") ? raw : `data:${mime};base64,${raw}`;
     }
 
     function stripDataPrefix(url) {
@@ -2001,37 +2078,86 @@
       return arr;
     }
 
-    function getCachedBlobUrl(cacheMap, maxSize, key, rawBase64) {
-      if (!rawBase64) return "";
-      const fullKey = `${key}_${rawBase64.length}`;
-      if (cacheMap.has(fullKey)) {
-        const hit = cacheMap.get(fullKey);
-        cacheMap.delete(fullKey);
-        cacheMap.set(fullKey, hit);
+    function uint8ArrayToBase64(bytes) {
+      let bin = "";
+      const chunk = 0x8000;
+      for (let i = 0; i < bytes.length; i += chunk) {
+        bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
+      }
+      return btoa(bin);
+    }
+
+    async function blobToUint8Array(blob) {
+      return new Uint8Array(await blob.arrayBuffer());
+    }
+
+    async function blobToBase64(blob) {
+      return uint8ArrayToBase64(await blobToUint8Array(blob));
+    }
+
+    function cacheObjectUrl(cacheMap, maxSize, cacheKey, blobOrBase64, mime = "image/jpeg") {
+      if (!blobOrBase64) return "";
+      if (cacheMap.has(cacheKey)) {
+        const hit = cacheMap.get(cacheKey);
+        cacheMap.delete(cacheKey);
+        cacheMap.set(cacheKey, hit);
         return hit;
       }
       try {
-        const blob = new Blob([base64ToUint8Array(rawBase64)], { type: "image/jpeg" });
+        const blob = blobOrBase64 instanceof Blob
+          ? blobOrBase64
+          : new Blob([base64ToUint8Array(blobOrBase64)], { type: mime });
         const url = URL.createObjectURL(blob);
-        cacheMap.set(fullKey, url);
-        while (cacheMap.size > maxSize) {
-          const oldestKey = cacheMap.keys().next().value;
-          const oldestUrl = cacheMap.get(oldestKey);
-          cacheMap.delete(oldestKey);
-          try { URL.revokeObjectURL(oldestUrl); } catch (_) {}
+        cacheMap.set(cacheKey, url);
+        if (cacheMap.size > maxSize) {
+          for (const [oldKey, oldUrl] of cacheMap.entries()) {
+            if (cacheMap.size <= maxSize) break;
+            const photoId = oldKey.replace(/^(tb|t|fb|f)_/, "").replace(/_\d+$/, "");
+            if (state.galleryCardNodes.has(photoId) || state.lightboxPhoto?.photoId === photoId) continue;
+            cacheMap.delete(oldKey);
+            try { URL.revokeObjectURL(oldUrl); } catch (_) {}
+          }
         }
         return url;
       } catch (_) {
-        return base64DataUrl(rawBase64);
+        return typeof blobOrBase64 === "string" ? base64DataUrl(blobOrBase64, mime) : "";
       }
     }
 
-    function getThumbObjectUrl(photoId, rawBase64) {
-      return getCachedBlobUrl(state.thumbUrlCache, 240, `t_${photoId}`, rawBase64);
+    function getThumbObjectUrl(photoId, rawBase64, mime = "image/jpeg") {
+      if (!rawBase64) return "";
+      return cacheObjectUrl(state.thumbUrlCache, 600, `t_${photoId}_${rawBase64.length}`, rawBase64, mime);
     }
 
-    function getFullObjectUrl(photoId, rawBase64) {
-      return getCachedBlobUrl(state.fullUrlCache, 40, `f_${photoId}`, rawBase64);
+    function getFullObjectUrl(photoId, rawBase64, mime = "image/jpeg") {
+      if (!rawBase64) return "";
+      return cacheObjectUrl(state.fullUrlCache, 48, `f_${photoId}_${rawBase64.length}`, rawBase64, mime);
+    }
+
+    function resolvePhotoThumbSrc(item) {
+      if (!item) return "";
+      if (item.thumbBlob instanceof Blob) {
+        return cacheObjectUrl(state.thumbUrlCache, 600, `tb_${item.photoId}_${item.thumbBlob.size}`, item.thumbBlob, item.mimeType || "image/webp");
+      }
+      if (isSafeHttpsUrl(item.thumbUrl)) return item.thumbUrl;
+      if (item.thumbBase64) return getThumbObjectUrl(item.photoId, item.thumbBase64, item.mimeType || "image/jpeg");
+      if (isSafeHttpsUrl(item.fullUrl)) return item.fullUrl;
+      return "";
+    }
+
+    function appendRetryParam(url, nonce) {
+      if (!nonce || !isSafeHttpsUrl(url)) return url;
+      return url + (url.includes("?") ? "&" : "?") + "r=" + nonce;
+    }
+
+    function getScopedLocalShots(codeOverride = null) {
+      const code = codeOverride ? normalizeCode(codeOverride) : null;
+      return state.localShots.filter((s) => {
+        if (code && normalizeCode(s.eventCode) !== code) return false;
+        if (state.user) return s.guestUid === state.user.uid;
+        if (state.lanMode) return s.guestUid === "lan_guest" || s.guestUid === "local_guest";
+        return s.guestUid === "local_guest";
+      });
     }
 
     function playShutterSound() {
@@ -2331,7 +2457,9 @@
       $("coverSplashTag").textContent = s.coverTag;
       $("coverSplashStartBtn").textContent = s.startShooting;
       $("toolQrBtn").textContent = state.activeEvent?.eventCode || "QR";
-      $("lbLoadingPill").textContent = s.loadingFull;
+      $("lbLoadingText").textContent = s.loadingFull;
+      $("lbErrorText").textContent = s.imageLoadFailed;
+      $("lbRetryBtn").textContent = s.tapToRetry;
       $("lbDownloadBtn").textContent = s.savePhoto;
 
       renderThemePresetCards();
@@ -2386,10 +2514,11 @@
     // =========================================================================
     async function initFirebase() {
       try {
-        const [appMod, authMod, fsMod] = await Promise.all([
+        const [appMod, authMod, fsMod, storageMod] = await Promise.all([
           import("https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js"),
           import("https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js"),
-          import("https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js")
+          import("https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js"),
+          import("https://www.gstatic.com/firebasejs/11.6.1/firebase-storage.js")
         ]);
         const app = appMod.initializeApp(FIREBASE_WEB_CONFIG);
         const auth = authMod.getAuth(app);
@@ -2416,7 +2545,8 @@
         }
         state.fbAuth = auth;
         state.fbDb = db;
-        state.fbMod = { ...authMod, ...fsMod };
+        state.fbStorage = storageMod.getStorage(app);
+        state.fbMod = { ...authMod, ...fsMod, ...storageMod };
         state.fbReady = true;
 
         // Handle redirect result if returning from mobile Google login redirect
@@ -2426,6 +2556,15 @@
 
         authMod.onAuthStateChanged(auth, (user) => {
           const prevUid = state.user?.uid || null;
+          const nextUid = user?.uid || null;
+          if (prevUid !== nextUid) {
+            state.guestMembershipCache.clear();
+            state.membershipPromises.clear();
+            state.fullPayloadCache.clear();
+            state.remotePhotos = [];
+            state.likedIds = new Set();
+            state.selectedIds.clear();
+          }
           state.user = user || null;
           if (user) {
             state.guestMode = false;
@@ -2718,7 +2857,7 @@
         $("hubAccountBtn").style.borderColor = "var(--accent-glow)";
       }
 
-      const unsynced = state.localShots.filter((x) => x.status !== "UPLOADED").length;
+      const unsynced = getScopedLocalShots().filter((x) => x.status !== "UPLOADED").length;
       if (unsynced > 0 || !navigator.onLine) {
         $("hubQueuePill").textContent = unsynced > 0 ? s.queuedShort(unsynced) : s.offline;
         $("hubQueuePill").classList.remove("hidden");
@@ -2930,8 +3069,12 @@
                   try {
                     const batch = writeBatch(state.fbDb);
                     pSnap.docs.forEach((d) => {
+                      const pData = d.data() || {};
                       batch.delete(d.ref);
                       batch.delete(doc(state.fbDb, "events", code, "photoPayloads", d.id));
+                      if (pData.guestUid === uid) {
+                        batch.delete(doc(state.fbDb, "users", uid, "photos", d.id));
+                      }
                     });
                     await withTimeout(batch.commit(), 12000);
                   } catch (batchErr) {
@@ -2939,6 +3082,19 @@
                     const photoOnlyBatch = writeBatch(state.fbDb);
                     pSnap.docs.forEach((d) => photoOnlyBatch.delete(d.ref));
                     await withTimeout(photoOnlyBatch.commit(), 12000).catch(() => {});
+                  }
+                  if (state.fbStorage && state.fbMod.ref && state.fbMod.deleteObject) {
+                    const { ref: sRef, deleteObject } = state.fbMod;
+                    pSnap.docs.forEach((d) => {
+                      const pData = d.data() || {};
+                      if (pData.guestUid === uid && pData.storagePath) {
+                        deleteObject(sRef(state.fbStorage, pData.storagePath)).catch(() => {});
+                        const thumbPath = String(pData.storagePath).replace("_full.", "_thumb.");
+                        if (thumbPath !== pData.storagePath) {
+                          deleteObject(sRef(state.fbStorage, thumbPath)).catch(() => {});
+                        }
+                      }
+                    });
                   }
                   if (pSnap.size < 40) break;
                 }
@@ -2965,6 +3121,9 @@
         state.guestMembershipCache.forEach((k) => {
           if (k.endsWith(`_${code}`)) state.guestMembershipCache.delete(k);
         });
+        state.membershipPromises.forEach((_, k) => {
+          if (k.endsWith(`_${code}`)) state.membershipPromises.delete(k);
+        });
 
         if (normalizeCode(state.prefs.lastEventCode) === code) {
           updatePreferences({ lastEventCode: "" });
@@ -2979,7 +3138,7 @@
         trackAnalytics("event_deleted", { role: isHost ? "host" : "guest" });
       } catch (err) {
         console.error("Delete event roll failed:", err);
-        showToast(formatFirestoreUserError(err, "Could not delete event roll"));
+        showToast(formatCloudActionError(err, "Could not delete event roll"));
       } finally {
         closeSheet("deleteEventModal");
         closeSheet("hostConsoleSheet");
@@ -3270,40 +3429,51 @@
 
     async function ensureCloudGuestMembership(code, nickname) {
       if (!state.user || !state.fbDb || !state.fbMod || !code) return null;
-      try {
-        const { doc, getDoc, setDoc, serverTimestamp } = state.fbMod;
-        const uid = state.user.uid;
-        const evRef = doc(state.fbDb, "events", code);
-        const guestRef = doc(state.fbDb, "events", code, "guests", uid);
-        const [evSnap, guestSnap] = await withTimeout(
-          Promise.all([getDoc(evRef), getDoc(guestRef)]),
-          10000,
-          t().requestTimeout
-        );
-        if (!evSnap.exists()) return null;
-        const evData = evSnap.data();
-        const nick = (nickname || state.prefs.defaultNickname || state.user.displayName?.split(" ")[0] || "Guest").trim().slice(0, 30) || "Guest";
-        if (!guestSnap.exists()) {
-          await withTimeout(
-            setDoc(guestRef, {
-              guestUid: uid,
-              eventCode: code,
-              hostUid: evData.hostUid,
-              nickname: nick,
-              shotsTaken: 0,
-              maxShots: Math.max(1, Math.min(100, Math.round(Number(evData.maxShotsPerGuest) || 27))),
-              createdAt: serverTimestamp(),
-              updatedAt: serverTimestamp()
-            }),
+      const uid = state.user.uid;
+      const key = `${uid}_${code}`;
+      if (state.membershipPromises.has(key)) {
+        return state.membershipPromises.get(key);
+      }
+      const p = (async () => {
+        try {
+          const { doc, getDoc, setDoc, serverTimestamp } = state.fbMod;
+          const evRef = doc(state.fbDb, "events", code);
+          const guestRef = doc(state.fbDb, "events", code, "guests", uid);
+          const [evSnap, guestSnap] = await withTimeout(
+            Promise.all([getDoc(evRef), getDoc(guestRef)]),
             10000,
             t().requestTimeout
           );
+          if (!evSnap.exists()) return null;
+          const evData = evSnap.data();
+          const nick = (nickname || state.prefs.defaultNickname || state.user.displayName?.split(" ")[0] || "Guest").trim().slice(0, 30) || "Guest";
+          if (!guestSnap.exists()) {
+            await withTimeout(
+              setDoc(guestRef, {
+                guestUid: uid,
+                eventCode: code,
+                hostUid: evData.hostUid,
+                nickname: nick,
+                shotsTaken: 0,
+                maxShots: Math.max(1, Math.min(100, Math.round(Number(evData.maxShotsPerGuest) || 27))),
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp()
+              }),
+              10000,
+              t().requestTimeout
+            );
+          }
+          state.guestMembershipCache.add(key);
+          return evData;
+        } catch (err) {
+          console.warn("ensureCloudGuestMembership error:", err);
+          return null;
+        } finally {
+          state.membershipPromises.delete(key);
         }
-        return evData;
-      } catch (err) {
-        console.warn("ensureCloudGuestMembership error:", err);
-        return null;
-      }
+      })();
+      state.membershipPromises.set(key, p);
+      return p;
     }
 
     async function adoptLocalShotsForEvent(code, hostUid) {
@@ -3355,11 +3525,16 @@
       }
     }
 
-    function startGalleryPhotoListener(codeOverride) {
+    async function startGalleryPhotoListener(codeOverride) {
       if (state.unsubPhotos) { state.unsubPhotos(); state.unsubPhotos = null; }
       const code = normalizeCode(codeOverride || state.activeEvent?.eventCode || "");
       if (!code || !state.user || !state.fbDb || !state.fbMod) return;
       if (state.screen !== "GALLERY" || isEventDeveloping()) return;
+      const membershipKey = `${state.user.uid}_${code}`;
+      if (!state.guestMembershipCache.has(membershipKey)) {
+        await ensureCloudGuestMembership(code, state.prefs.defaultNickname);
+      }
+      if (state.screen !== "GALLERY" || state.activeEvent?.eventCode !== code) return;
       const { collection, query, where, limit, onSnapshot } = state.fbMod;
       const col = collection(state.fbDb, "events", code, "photos");
       const cap = Math.max(20, Math.min(200, Number(state.galleryLimit) || 30));
@@ -3572,7 +3747,7 @@
       const code = state.activeEvent?.eventCode;
       if (!code) return 0;
       const synced = Number(state.guestRoll?.shotsTaken || 0);
-      const localForEvent = state.localShots.filter((x) => x.eventCode === code);
+      const localForEvent = getScopedLocalShots(code);
       const unsynced = localForEvent.filter((x) => x.status !== "UPLOADED").length;
       const maxLocalNum = localForEvent.reduce((m, x) => Math.max(m, x.shotNumber || 0), 0);
       return state.user ? Math.max(synced + unsynced, maxLocalNum) : localForEvent.length;
@@ -3614,7 +3789,7 @@
       $("toolFlipBtn").textContent = s.flipLens;
 
       const code = state.activeEvent?.eventCode;
-      const pending = state.localShots.filter((x) => (!code || x.eventCode === code) && x.status !== "UPLOADED").length;
+      const pending = getScopedLocalShots(code).filter((x) => x.status !== "UPLOADED").length;
       $("toolQueueBtn").textContent = !navigator.onLine ? s.offline : (pending > 0 ? s.queued(pending) : s.synced);
       const badge = $("hubBadgeCount");
       if (pending > 0) {
@@ -3690,12 +3865,69 @@
       }
     }
 
-    function processCanvasFilm(sourceEl, srcW, srcH, mirrorX) {
+    function canvasToBlob(canvas, mime, quality) {
+      return new Promise((resolve) => {
+        if (typeof canvas.toBlob === "function") {
+          canvas.toBlob((blob) => {
+            if (blob) return resolve(blob);
+            try {
+              const dataUrl = canvas.toDataURL(mime, quality);
+              const raw = stripDataPrefix(dataUrl);
+              resolve(new Blob([base64ToUint8Array(raw)], { type: mime }));
+            } catch (_) {
+              resolve(null);
+            }
+          }, mime, quality);
+        } else {
+          const dataUrl = canvas.toDataURL(mime, quality);
+          resolve(new Blob([base64ToUint8Array(stripDataPrefix(dataUrl))], { type: mime }));
+        }
+      });
+    }
+
+    async function encodeCanvasUnderBudget(sourceCanvas, preferredMime, maxBytes, startQ, minQ) {
+      let workCanvas = sourceCanvas;
+      let width = sourceCanvas.width;
+      let height = sourceCanvas.height;
+      let mime = preferredMime;
+      let bestBlob = null;
+
+      for (let scaleStep = 0; scaleStep < 3; scaleStep++) {
+        let q = startQ;
+        while (q >= minQ) {
+          let blob = await canvasToBlob(workCanvas, mime, Number(q.toFixed(2)));
+          if (!blob || (mime === "image/webp" && blob.type && !blob.type.includes("webp"))) {
+            mime = "image/jpeg";
+            blob = await canvasToBlob(workCanvas, mime, Number(q.toFixed(2)));
+          }
+          if (blob) {
+            bestBlob = blob;
+            if (blob.size <= maxBytes) {
+              return { blob, mimeType: blob.type || mime, width, height };
+            }
+          }
+          q -= 0.09;
+        }
+        width = Math.max(64, Math.round(width * 0.84));
+        height = Math.max(64, Math.round(height * 0.84));
+        const nextCanvas = document.createElement("canvas");
+        nextCanvas.width = width;
+        nextCanvas.height = height;
+        const nctx = nextCanvas.getContext("2d");
+        nctx.imageSmoothingEnabled = true;
+        nctx.imageSmoothingQuality = "high";
+        nctx.drawImage(workCanvas, 0, 0, width, height);
+        workCanvas = nextCanvas;
+      }
+      return { blob: bestBlob, mimeType: bestBlob?.type || mime, width, height };
+    }
+
+    async function processCanvasFilm(sourceEl, srcW, srcH, mirrorX) {
       const preset = state.prefs.defaultPreset;
       const dateStamp = state.prefs.dateStampEnabled ? currentDateStamp() : "";
 
-      // Single-pass film grading on full-res canvas, then GPU-downscale to fast compact thumbnail
-      const fullScale = Math.min(1, 1440 / Math.max(srcW, srcH));
+      // Cap longest edge strictly to <= 1280px before encoding
+      const fullScale = Math.min(1, 1280 / Math.max(srcW, srcH));
       const fw = Math.max(64, Math.round(srcW * fullScale));
       const fh = Math.max(64, Math.round(srcH * fullScale));
       const fullCanvas = $("workCanvas");
@@ -3755,15 +3987,11 @@
         fctx.shadowBlur = 0;
       }
 
-      // Encode full-res JPEG (target <= 480 KB Base64 for 2x faster lightbox loads)
-      let fullQ = 0.78;
-      let fullB64 = stripDataPrefix(fullCanvas.toDataURL("image/jpeg", fullQ));
-      while (fullB64.length > 480000 && fullQ > 0.38) {
-        fullQ -= 0.1;
-        fullB64 = stripDataPrefix(fullCanvas.toDataURL("image/jpeg", fullQ));
-      }
+      // Encode full-res WebP (or JPEG fallback) strictly under 500 KB (<= 460 KB target)
+      const preferredMime = detectWebpSupport() ? "image/webp" : "image/jpeg";
+      const fullEncoded = await encodeCanvasUnderBudget(fullCanvas, preferredMime, 460000, 0.84, 0.42);
 
-      // Fast GPU downscale to 380px thumbnail (target <= 58 KB Base64 for instant gallery loading)
+      // Fast GPU downscale to 380px thumbnail (<= 55 KB target)
       const thumbScale = Math.min(1, 380 / Math.max(fw, fh));
       const tw = Math.max(64, Math.round(fw * thumbScale));
       const th = Math.max(64, Math.round(fh * thumbScale));
@@ -3774,19 +4002,16 @@
       tctx.imageSmoothingEnabled = true;
       tctx.imageSmoothingQuality = "high";
       tctx.drawImage(fullCanvas, 0, 0, tw, th);
+      const thumbEncoded = await encodeCanvasUnderBudget(thumbCanvas, fullEncoded.mimeType, 55000, 0.76, 0.38);
 
-      let thumbQ = 0.66;
-      let thumbB64 = stripDataPrefix(thumbCanvas.toDataURL("image/jpeg", thumbQ));
-      while (thumbB64.length > 58000 && thumbQ > 0.36) {
-        thumbQ -= 0.1;
-        thumbB64 = stripDataPrefix(thumbCanvas.toDataURL("image/jpeg", thumbQ));
-      }
       return {
-        fullBase64: fullB64,
-        thumbBase64: thumbB64,
-        width: fw,
-        height: fh,
-        aspectRatio: Number((fw / fh).toFixed(3)),
+        fullBlob: fullEncoded.blob,
+        thumbBlob: thumbEncoded.blob,
+        mimeType: fullEncoded.mimeType,
+        byteSize: fullEncoded.blob?.size || 0,
+        width: fullEncoded.width,
+        height: fullEncoded.height,
+        aspectRatio: Number((fullEncoded.width / fullEncoded.height).toFixed(3)),
         dateStampText: dateStamp
       };
     }
@@ -3817,7 +4042,7 @@
       }
 
       try {
-        const processed = processCanvasFilm(video, video.videoWidth || 1080, video.videoHeight || 1440, state.facingMode === "user");
+        const processed = await processCanvasFilm(video, video.videoWidth || 1080, video.videoHeight || 1440, state.facingMode === "user");
         await enqueueProcessedShot(processed);
       } catch (err) {
         console.error(err);
@@ -3849,8 +4074,12 @@
         dateStampText: processed.dateStampText,
         shotNumber: nextNum,
         aspectRatio: Math.max(0.4, Math.min(2.5, processed.aspectRatio || 0.75)),
-        thumbBase64: processed.thumbBase64,
-        fullBase64: processed.fullBase64,
+        thumbBlob: processed.thumbBlob || null,
+        fullBlob: processed.fullBlob || null,
+        thumbBase64: processed.thumbBase64 || "",
+        fullBase64: processed.fullBase64 || "",
+        mimeType: processed.mimeType || "image/webp",
+        byteSize: Number(processed.byteSize || processed.fullBlob?.size || 0),
         width: processed.width,
         height: processed.height,
         likeCount: 0,
@@ -3867,6 +4096,7 @@
     }
 
     let syncingQueue = false;
+    let queueDirty = false;
     function scheduleUploadRetry(delayMs) {
       if (state.uploadRetryTimer) return;
       const wait = Math.max(800, Math.min(35000, delayMs));
@@ -3876,9 +4106,25 @@
       }, wait);
     }
 
+    async function extractShotBytes(shot) {
+      let thumbBytes = null;
+      if (shot.thumbBlob instanceof Blob) thumbBytes = await blobToUint8Array(shot.thumbBlob);
+      else if (shot.thumbBase64) thumbBytes = base64ToUint8Array(shot.thumbBase64);
+
+      let fullBytes = null;
+      if (shot.fullBlob instanceof Blob) fullBytes = await blobToUint8Array(shot.fullBlob);
+      else if (shot.fullBase64) fullBytes = base64ToUint8Array(shot.fullBase64);
+
+      const detectedMime = shot.mimeType || (isWebpBytes(fullBytes) ? "image/webp" : "image/jpeg");
+      const safeMime = detectedMime === "image/webp" ? "image/webp" : "image/jpeg";
+      return { thumbBytes, fullBytes, mimeType: safeMime };
+    }
+
     async function flushUploadQueue(forceImmediate = false) {
-      if (syncingQueue) return;
-      const now = Date.now();
+      if (syncingQueue) {
+        queueDirty = true;
+        return;
+      }
       const MAX_AUTO_RETRIES = 6;
       if (forceImmediate) {
         state.localShots.forEach((x) => {
@@ -3888,228 +4134,292 @@
           }
         });
       }
-      // Venue Wi-Fi LAN upload bridge (Host Android phone -> Firestore)
-      if (state.lanMode) {
-        const pendingLan = state.localShots.filter((x) =>
-          (x.status === "PENDING" || (x.status === "FAILED" && Number(x.retryCount || 0) < MAX_AUTO_RETRIES)) &&
-          (forceImmediate || !x.nextRetryAt || x.nextRetryAt <= now)
-        );
-        if (pendingLan.length === 0) return;
-        syncingQueue = true;
-        let earliestRetry = Infinity;
-        try {
-          for (const shot of pendingLan) {
+      syncingQueue = true;
+      let earliestRetry = Infinity;
+      try {
+        do {
+          queueDirty = false;
+          const now = Date.now();
+
+          // Venue Wi-Fi LAN upload bridge (Host Android phone -> Cloud Storage + Firestore)
+          if (state.lanMode) {
+            const pendingLan = state.localShots.filter((x) =>
+              (x.status === "PENDING" || (x.status === "FAILED" && Number(x.retryCount || 0) < MAX_AUTO_RETRIES)) &&
+              (forceImmediate || !x.nextRetryAt || x.nextRetryAt <= now)
+            );
+            for (const shot of pendingLan) {
+              try {
+                const { thumbBytes, fullBytes, mimeType } = await extractShotBytes(shot);
+                if (!thumbBytes || !fullBytes) throw new Error("Missing image payload");
+                const res = await fetch("/api/upload", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({
+                    guestName: shot.guestName,
+                    preset: shot.preset,
+                    dateStampText: shot.dateStampText || "",
+                    shotNumber: shot.shotNumber,
+                    aspectRatio: shot.aspectRatio,
+                    mimeType,
+                    thumbBase64: shot.thumbBase64 || uint8ArrayToBase64(thumbBytes),
+                    fullBase64: shot.fullBase64 || uint8ArrayToBase64(fullBytes),
+                    width: shot.width,
+                    height: shot.height
+                  })
+                });
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok || !data.ok) throw new Error(data.error || "LAN upload failed");
+                shot.status = "UPLOADED";
+                shot.lastError = "";
+                shot.retryCount = 0;
+                shot.nextRetryAt = 0;
+                await idbPutShot(shot);
+              } catch (err) {
+                shot.status = "FAILED";
+                shot.lastError = err?.message || "LAN upload failed";
+                shot.retryCount = Number(shot.retryCount || 0) + 1;
+                if (shot.retryCount < MAX_AUTO_RETRIES) {
+                  const backoff = Math.min(30000, 1200 * Math.pow(2, shot.retryCount - 1)) + Math.floor(Math.random() * 1500);
+                  shot.nextRetryAt = Date.now() + backoff;
+                  earliestRetry = Math.min(earliestRetry, backoff);
+                } else {
+                  shot.nextRetryAt = 0;
+                }
+                await idbPutShot(shot);
+              }
+            }
+            if (state.screen === "GALLERY") await fetchLanGallery();
+            continue;
+          }
+
+          if (!navigator.onLine || !state.user || !state.fbDb || !state.fbStorage || !state.fbMod) continue;
+          const uid = state.user.uid;
+          for (const sh of state.localShots) {
+            if (sh.status !== "UPLOADED" && (sh.guestUid === "local_guest" || !sh.guestUid)) {
+              sh.guestUid = uid;
+              await idbPutShot(sh);
+            }
+          }
+          const pending = state.localShots.filter((x) =>
+            x.guestUid === uid &&
+            (x.status === "PENDING" || x.status === "UPLOADING" || (x.status === "FAILED" && (forceImmediate || Number(x.retryCount || 0) < MAX_AUTO_RETRIES))) &&
+            (forceImmediate || !x.nextRetryAt || x.nextRetryAt <= now)
+          );
+          if (pending.length === 0) {
+            const upcoming = state.localShots
+              .filter((x) => x.guestUid === uid && x.status === "FAILED" && Number(x.retryCount || 0) < MAX_AUTO_RETRIES && x.nextRetryAt > now)
+              .map((x) => x.nextRetryAt - now);
+            if (upcoming.length) earliestRetry = Math.min(earliestRetry, Math.min(...upcoming));
+            continue;
+          }
+
+          const { doc, getDoc, setDoc, writeBatch, serverTimestamp, increment, ref: sRef, uploadBytes, getDownloadURL } = state.fbMod;
+
+          const uploadOneShot = async (shot) => {
+            if (shot.guestUid !== uid) return;
             try {
-              const res = await fetch("/api/upload", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({
-                  guestName: shot.guestName,
-                  preset: shot.preset,
-                  dateStampText: shot.dateStampText || "",
-                  shotNumber: shot.shotNumber,
-                  aspectRatio: shot.aspectRatio,
-                  thumbBase64: shot.thumbBase64,
-                  fullBase64: shot.fullBase64,
-                  width: shot.width,
-                  height: shot.height
-                })
-              });
-              const data = await res.json().catch(() => ({}));
-              if (!res.ok || !data.ok) throw new Error(data.error || "LAN upload failed");
+              const evRef = doc(state.fbDb, "events", shot.eventCode);
+              const photoRef = doc(state.fbDb, "events", shot.eventCode, "photos", shot.photoId);
+              const payloadRef = doc(state.fbDb, "events", shot.eventCode, "photoPayloads", shot.photoId);
+              const userPhotoRef = doc(state.fbDb, "users", uid, "photos", shot.photoId);
+              const guestRef = doc(state.fbDb, "events", shot.eventCode, "guests", uid);
+              const membershipKey = `${uid}_${shot.eventCode}`;
+
+              // STEP 1: Verify/create guests/{uid} FIRST
+              let resolvedHostUid = shot.hostUid;
+              let curTaken = Number(state.guestRoll?.eventCode === shot.eventCode ? (state.guestRoll?.shotsTaken || 0) : 0);
+              let maxShots = Number(state.guestRoll?.eventCode === shot.eventCode ? (state.guestRoll?.maxShots || 27) : (state.activeEvent?.maxShotsPerGuest || 27));
+
+              if (!state.guestMembershipCache.has(membershipKey) || !resolvedHostUid || resolvedHostUid === "local_host") {
+                const guestSnap = await withTimeout(getDoc(guestRef), 15000);
+                if (!guestSnap.exists()) {
+                  const evSnap = await withTimeout(getDoc(evRef), 15000);
+                  if (!evSnap.exists()) throw Object.assign(new Error(`Event ${shot.eventCode} no longer exists`), { code: "not-found" });
+                  const evData = evSnap.data();
+                  resolvedHostUid = evData.hostUid || shot.hostUid;
+                  maxShots = Math.max(1, Math.min(100, Number(evData.maxShotsPerGuest) || 27));
+                  await withTimeout(setDoc(guestRef, {
+                    guestUid: uid,
+                    eventCode: shot.eventCode,
+                    hostUid: resolvedHostUid,
+                    nickname: (shot.guestName || "Guest").slice(0, 30),
+                    shotsTaken: 0,
+                    maxShots,
+                    createdAt: serverTimestamp(),
+                    updatedAt: serverTimestamp()
+                  }), 15000);
+                  curTaken = 0;
+                } else {
+                  const gd = guestSnap.data();
+                  if (gd?.hostUid) resolvedHostUid = gd.hostUid;
+                  curTaken = Number(gd?.shotsTaken || 0);
+                  maxShots = Math.max(1, Math.min(100, Number(gd?.maxShots || 27)));
+                }
+                shot.hostUid = resolvedHostUid;
+                state.guestMembershipCache.add(membershipKey);
+              }
+
+              // STEP 2: Idempotency check on retries
+              let existingData = null;
+              if (Number(shot.retryCount || 0) > 0 || shot.status === "FAILED" || shot.status === "UPLOADING") {
+                const existsSnap = await withTimeout(getDoc(photoRef), 12000).catch(() => null);
+                if (existsSnap && existsSnap.exists()) existingData = existsSnap.data();
+              }
+
+              if (!existingData) {
+                const { thumbBytes, fullBytes, mimeType } = await extractShotBytes(shot);
+                if (!thumbBytes || !fullBytes) throw new Error("Missing image payload");
+                if (fullBytes.byteLength > 512000 || thumbBytes.byteLength > 512000) {
+                  throw new Error("Compressed image exceeds 500 KB limit");
+                }
+                const ext = mimeToExtension(mimeType);
+                const thumbPath = `users/${uid}/events/${shot.eventCode}/${shot.photoId}_thumb.${ext}`;
+                const fullPath = `users/${uid}/events/${shot.eventCode}/${shot.photoId}_full.${ext}`;
+                const meta = { contentType: mimeType, cacheControl: "public,max-age=31536000,immutable" };
+
+                const thumbRef = sRef(state.fbStorage, thumbPath);
+                const fullRef = sRef(state.fbStorage, fullPath);
+                await withTimeout(
+                  Promise.all([
+                    uploadBytes(thumbRef, thumbBytes, meta),
+                    uploadBytes(fullRef, fullBytes, meta)
+                  ]),
+                  30000,
+                  t().requestTimeout
+                );
+                const [thumbUrl, fullUrl] = await withTimeout(
+                  Promise.all([getDownloadURL(thumbRef), getDownloadURL(fullRef)]),
+                  15000,
+                  t().requestTimeout
+                );
+
+                const safePreset = FILM_PRESETS.some((p) => p.id === shot.preset) ? shot.preset : "RUBY_NOIR";
+                const safeW = Math.max(64, Math.min(4096, Number(shot.width) || 960));
+                const safeH = Math.max(64, Math.min(4096, Number(shot.height) || 1280));
+                const safeBytes = fullBytes.byteLength;
+                const safeShotNum = Math.max(1, Math.min(100, Number(shot.shotNumber) || 1));
+
+                const photoDocObj = {
+                  eventCode: shot.eventCode,
+                  feedKey: `${shot.eventCode}_VISIBLE`,
+                  guestUid: uid,
+                  hostUid: resolvedHostUid,
+                  guestName: String(shot.guestName || "Guest").slice(0, 30) || "Guest",
+                  preset: safePreset,
+                  dateStampText: String(shot.dateStampText || "").slice(0, 16),
+                  shotNumber: safeShotNum,
+                  aspectRatio: Math.max(0.4, Math.min(2.5, Number(shot.aspectRatio) || 0.75)),
+                  thumbUrl,
+                  fullUrl,
+                  storagePath: fullPath,
+                  mimeType,
+                  width: safeW,
+                  height: safeH,
+                  byteSize: safeBytes,
+                  likeCount: 0,
+                  hiddenByHost: false,
+                  createdAt: serverTimestamp(),
+                  updatedAt: serverTimestamp()
+                };
+                const payloadDocObj = {
+                  eventCode: shot.eventCode,
+                  guestUid: uid,
+                  hostUid: resolvedHostUid,
+                  fullUrl,
+                  storagePath: fullPath,
+                  mimeType,
+                  width: safeW,
+                  height: safeH,
+                  byteSize: safeBytes,
+                  createdAt: serverTimestamp()
+                };
+                const userPhotoObj = {
+                  photoId: shot.photoId,
+                  eventCode: shot.eventCode,
+                  guestUid: uid,
+                  hostUid: resolvedHostUid,
+                  thumbUrl,
+                  fullUrl,
+                  storagePath: fullPath,
+                  mimeType,
+                  width: safeW,
+                  height: safeH,
+                  byteSize: safeBytes,
+                  preset: safePreset,
+                  shotNumber: safeShotNum,
+                  createdAt: serverTimestamp()
+                };
+
+                const shouldIncrementGuest = curTaken < maxShots;
+                const batch = writeBatch(state.fbDb);
+                batch.set(photoRef, photoDocObj);
+                batch.set(payloadRef, payloadDocObj);
+                batch.set(userPhotoRef, userPhotoObj);
+                batch.update(evRef, { totalPhotosCount: increment(1), updatedAt: serverTimestamp() });
+                if (shouldIncrementGuest) {
+                  batch.update(guestRef, {
+                    shotsTaken: increment(1),
+                    updatedAt: serverTimestamp()
+                  });
+                }
+
+                try {
+                  await withTimeout(batch.commit(), 20000);
+                } catch (batchErr) {
+                  if (shouldIncrementGuest && batchErr?.code === "permission-denied") {
+                    const fallbackBatch = writeBatch(state.fbDb);
+                    fallbackBatch.set(photoRef, photoDocObj);
+                    fallbackBatch.set(payloadRef, payloadDocObj);
+                    fallbackBatch.set(userPhotoRef, userPhotoObj);
+                    fallbackBatch.update(evRef, { totalPhotosCount: increment(1), updatedAt: serverTimestamp() });
+                    await withTimeout(fallbackBatch.commit(), 20000);
+                  } else {
+                    throw batchErr;
+                  }
+                }
+                shot.thumbUrl = thumbUrl;
+                shot.fullUrl = fullUrl;
+                shot.storagePath = fullPath;
+                shot.mimeType = mimeType;
+                shot.byteSize = safeBytes;
+              } else {
+                shot.thumbUrl = existingData.thumbUrl || shot.thumbUrl || "";
+                shot.fullUrl = existingData.fullUrl || shot.fullUrl || "";
+              }
               shot.status = "UPLOADED";
               shot.lastError = "";
               shot.retryCount = 0;
               shot.nextRetryAt = 0;
               await idbPutShot(shot);
+              if (state.activeEvent?.eventCode === shot.eventCode) {
+                state.eventPhotoCount = Math.max(state.eventPhotoCount + 1, state.remotePhotos.length);
+              }
             } catch (err) {
               shot.status = "FAILED";
-              shot.lastError = err?.message || "LAN upload failed";
-              shot.retryCount = Number(shot.retryCount || 0) + 1;
-              if (shot.retryCount < MAX_AUTO_RETRIES) {
-                const backoff = Math.min(30000, 1200 * Math.pow(2, shot.retryCount - 1)) + Math.floor(Math.random() * 1500);
+              const errCode = String(err?.code || "");
+              const errMsg = formatCloudActionError(err, "Upload retry pending");
+              shot.lastError = errMsg;
+              if (errCode === "permission-denied") {
+                state.guestMembershipCache.delete(`${uid}_${shot.eventCode}`);
+              }
+              const isPermanent = errCode === "not-found" || /no longer exists|not found/i.test(String(err?.message || ""));
+              shot.retryCount = isPermanent ? MAX_AUTO_RETRIES : (Number(shot.retryCount || 0) + 1);
+              if (!isPermanent && shot.retryCount < MAX_AUTO_RETRIES) {
+                const backoff = Math.min(30000, 1200 * Math.pow(2, shot.retryCount - 1)) + Math.floor(Math.random() * 1800);
                 shot.nextRetryAt = Date.now() + backoff;
                 earliestRetry = Math.min(earliestRetry, backoff);
               } else {
                 shot.nextRetryAt = 0;
               }
               await idbPutShot(shot);
+              if (shot.retryCount <= 2) showToast(shot.lastError);
             }
+          };
+
+          for (const shot of pending) {
+            await uploadOneShot(shot);
           }
-        } finally {
-          syncingQueue = false;
-          updateCameraHud();
-          if (state.screen === "GALLERY") await fetchLanGallery();
-          if (earliestRetry < Infinity) scheduleUploadRetry(earliestRetry);
-        }
-        return;
-      }
-
-      if (!navigator.onLine || !state.user || !state.fbDb || !state.fbMod) return;
-      const uid = state.user.uid;
-      // Auto-adopt shots captured in local guest mode before Google Sign-In
-      for (const sh of state.localShots) {
-        if (sh.status !== "UPLOADED" && (sh.guestUid === "local_guest" || !sh.guestUid)) {
-          sh.guestUid = uid;
-          await idbPutShot(sh);
-        }
-      }
-      const pending = state.localShots.filter((x) =>
-        x.guestUid === uid &&
-        (x.status === "PENDING" || x.status === "UPLOADING" || (x.status === "FAILED" && (forceImmediate || Number(x.retryCount || 0) < MAX_AUTO_RETRIES))) &&
-        (forceImmediate || !x.nextRetryAt || x.nextRetryAt <= now)
-      );
-      if (pending.length === 0) {
-        const upcoming = state.localShots
-          .filter((x) => x.guestUid === uid && x.status === "FAILED" && Number(x.retryCount || 0) < MAX_AUTO_RETRIES && x.nextRetryAt > now)
-          .map((x) => x.nextRetryAt - now);
-        if (upcoming.length) scheduleUploadRetry(Math.min(...upcoming));
-        return;
-      }
-
-      syncingQueue = true;
-      let earliestRetry = Infinity;
-      try {
-        const { doc, getDoc, setDoc, writeBatch, serverTimestamp, increment } = state.fbMod;
-
-        const uploadOneShot = async (shot) => {
-          if (shot.guestUid !== uid) return;
-          try {
-            const evRef = doc(state.fbDb, "events", shot.eventCode);
-            const photoRef = doc(state.fbDb, "events", shot.eventCode, "photos", shot.photoId);
-            const payloadRef = doc(state.fbDb, "events", shot.eventCode, "photoPayloads", shot.photoId);
-            const guestRef = doc(state.fbDb, "events", shot.eventCode, "guests", uid);
-            const membershipKey = `${uid}_${shot.eventCode}`;
-
-            // STEP 1: Verify/create guests/{uid} FIRST before probing photos/{photoId},
-            // because Firestore rules require isGuestOfEvent(eventCode) on non-existent photo gets.
-            let resolvedHostUid = shot.hostUid;
-            let curTaken = Number(state.guestRoll?.eventCode === shot.eventCode ? (state.guestRoll?.shotsTaken || 0) : 0);
-            let maxShots = Number(state.guestRoll?.eventCode === shot.eventCode ? (state.guestRoll?.maxShots || 27) : (state.activeEvent?.maxShotsPerGuest || 27));
-
-            if (!state.guestMembershipCache.has(membershipKey) || !resolvedHostUid || resolvedHostUid === "local_host") {
-              const guestSnap = await withTimeout(getDoc(guestRef), 15000);
-              if (!guestSnap.exists()) {
-                const evSnap = await withTimeout(getDoc(evRef), 15000);
-                if (!evSnap.exists()) throw Object.assign(new Error(`Event ${shot.eventCode} no longer exists`), { code: "not-found" });
-                const evData = evSnap.data();
-                resolvedHostUid = evData.hostUid || shot.hostUid;
-                maxShots = Math.max(1, Math.min(100, Number(evData.maxShotsPerGuest) || 27));
-                await withTimeout(setDoc(guestRef, {
-                  guestUid: uid,
-                  eventCode: shot.eventCode,
-                  hostUid: resolvedHostUid,
-                  nickname: (shot.guestName || "Guest").slice(0, 30),
-                  shotsTaken: 0,
-                  maxShots,
-                  createdAt: serverTimestamp(),
-                  updatedAt: serverTimestamp()
-                }), 15000);
-                curTaken = 0;
-              } else {
-                const gd = guestSnap.data();
-                if (gd?.hostUid) resolvedHostUid = gd.hostUid;
-                curTaken = Number(gd?.shotsTaken || 0);
-                maxShots = Math.max(1, Math.min(100, Number(gd?.maxShots || 27)));
-              }
-              shot.hostUid = resolvedHostUid;
-              state.guestMembershipCache.add(membershipKey);
-            }
-
-            // STEP 2: Idempotency read on retries (safe now that guest membership is guaranteed)
-            let alreadyExists = false;
-            if (Number(shot.retryCount || 0) > 0 || shot.status === "FAILED" || shot.status === "UPLOADING") {
-              const existsSnap = await withTimeout(getDoc(photoRef), 12000).catch(() => null);
-              alreadyExists = Boolean(existsSnap && existsSnap.exists());
-            }
-
-            if (!alreadyExists) {
-              const safePreset = FILM_PRESETS.some((p) => p.id === shot.preset) ? shot.preset : "RUBY_NOIR";
-              const photoPayloadObj = {
-                eventCode: shot.eventCode,
-                feedKey: `${shot.eventCode}_VISIBLE`,
-                guestUid: uid,
-                hostUid: resolvedHostUid,
-                guestName: String(shot.guestName || "Guest").slice(0, 30) || "Guest",
-                preset: safePreset,
-                dateStampText: String(shot.dateStampText || "").slice(0, 16),
-                shotNumber: Math.max(1, Math.min(100, Number(shot.shotNumber) || 1)),
-                aspectRatio: Math.max(0.4, Math.min(2.5, Number(shot.aspectRatio) || 0.75)),
-                thumbBase64: shot.thumbBase64,
-                likeCount: 0,
-                hiddenByHost: false,
-                createdAt: serverTimestamp(),
-                updatedAt: serverTimestamp()
-              };
-              const fullPayloadObj = {
-                eventCode: shot.eventCode,
-                guestUid: uid,
-                hostUid: resolvedHostUid,
-                fullBase64: shot.fullBase64,
-                width: Math.max(64, Math.min(4096, Number(shot.width) || 1080)),
-                height: Math.max(64, Math.min(4096, Number(shot.height) || 1440)),
-                createdAt: serverTimestamp()
-              };
-
-              const shouldIncrementGuest = curTaken < maxShots;
-              const batch = writeBatch(state.fbDb);
-              batch.set(photoRef, photoPayloadObj);
-              batch.set(payloadRef, fullPayloadObj);
-              if (shouldIncrementGuest) {
-                batch.update(guestRef, {
-                  shotsTaken: increment(1),
-                  updatedAt: serverTimestamp()
-                });
-              }
-
-              try {
-                await withTimeout(batch.commit(), 20000);
-              } catch (batchErr) {
-                // Fallback if multi-device shotsTaken hit maxShots concurrently
-                if (shouldIncrementGuest && batchErr?.code === "permission-denied") {
-                  const fallbackBatch = writeBatch(state.fbDb);
-                  fallbackBatch.set(photoRef, photoPayloadObj);
-                  fallbackBatch.set(payloadRef, fullPayloadObj);
-                  await withTimeout(fallbackBatch.commit(), 20000);
-                } else {
-                  throw batchErr;
-                }
-              }
-            }
-            shot.status = "UPLOADED";
-            shot.lastError = "";
-            shot.retryCount = 0;
-            shot.nextRetryAt = 0;
-            await idbPutShot(shot);
-            if (state.activeEvent?.eventCode === shot.eventCode) {
-              state.eventPhotoCount = Math.max(state.eventPhotoCount + 1, state.remotePhotos.length);
-            }
-          } catch (err) {
-            shot.status = "FAILED";
-            const errCode = String(err?.code || "");
-            const errMsg = formatFirestoreUserError(err, "Upload retry pending");
-            shot.lastError = errMsg;
-            if (errCode === "permission-denied") {
-              state.guestMembershipCache.delete(`${uid}_${shot.eventCode}`);
-            }
-            const isPermanent = errCode === "not-found" || /no longer exists|not found/i.test(String(err?.message || ""));
-            shot.retryCount = isPermanent ? MAX_AUTO_RETRIES : (Number(shot.retryCount || 0) + 1);
-            if (!isPermanent && shot.retryCount < MAX_AUTO_RETRIES) {
-              const backoff = Math.min(30000, 1200 * Math.pow(2, shot.retryCount - 1)) + Math.floor(Math.random() * 1800);
-              shot.nextRetryAt = Date.now() + backoff;
-              earliestRetry = Math.min(earliestRetry, backoff);
-            } else {
-              shot.nextRetryAt = 0;
-            }
-            await idbPutShot(shot);
-            if (shot.retryCount <= 2) showToast(shot.lastError);
-          }
-        };
-
-        // Serialize per-user uploads so shotsTaken updates never collide across concurrent writes
-        for (const shot of pending) {
-          await uploadOneShot(shot);
-        }
+        } while (queueDirty);
       } finally {
         syncingQueue = false;
         updateCameraHud();
@@ -4189,6 +4499,9 @@
             dateStampText: p.dateStampText || "",
             shotNumber: Number(p.shotNumber || 1),
             aspectRatio: Number(p.aspectRatio || 0.75),
+            thumbUrl: p.thumbUrl || "",
+            fullUrl: p.fullUrl || "",
+            mimeType: p.mimeType || "image/jpeg",
             thumbBase64: p.thumbBase64 || "",
             likeCount: Number(p.likeCount || 0),
             createdAtMs: Number(p.createdAtMs || 0),
@@ -4213,7 +4526,7 @@
       }
       if (state.user && state.fbDb && state.fbMod) {
         refreshEventPhotoCount(ev.eventCode);
-        startGalleryPhotoListener(ev.eventCode);
+        await startGalleryPhotoListener(ev.eventCode);
       } else {
         state.remotePhotos = [];
       }
@@ -4231,15 +4544,14 @@
       if (append) {
         state.galleryLimit = Math.min(200, (Number(state.galleryLimit) || 30) + 20);
       }
-      startGalleryPhotoListener(ev.eventCode);
+      await startGalleryPhotoListener(ev.eventCode);
     }
 
     function getCombinedGalleryItems() {
       const code = state.activeEvent?.eventCode;
       if (!code) return [];
       const remoteIds = new Set(state.remotePhotos.map((p) => p.photoId));
-      const localItems = state.localShots.filter((s) =>
-        s.eventCode === code &&
+      const localItems = getScopedLocalShots(code).filter((s) =>
         !remoteIds.has(s.photoId) &&
         (s.status !== "UPLOADED" || (!state.user && !state.lanMode))
       );
@@ -4309,7 +4621,7 @@
       $("galleryEmpty").classList.add("hidden");
       $("loadMoreWrap").classList.toggle("hidden", !state.hasMore);
 
-      // Keyed DOM diffing: reuse existing cards & decoded Blob <img> elements without destroying the grid
+      // Keyed DOM diffing: reuse existing cards & decoded URLs without destroying the grid
       const activeIds = new Set(items.map((x) => x.photoId));
       for (const [id, rec] of state.galleryCardNodes.entries()) {
         if (!activeIds.has(id)) {
@@ -4325,14 +4637,19 @@
         const isQueued = item.status === "PENDING" || item.status === "FAILED";
         const presetObj = FILM_PRESETS.find((x) => x.id === item.preset);
         const presetName = presetObj ? (presetObj.id === "NO_FILTER" ? s.noFilter : presetObj.name) : "";
-        const thumbUrl = getThumbObjectUrl(item.photoId, item.thumbBase64);
+        const thumbUrl = resolvePhotoThumbSrc(item);
 
         let rec = state.galleryCardNodes.get(item.photoId);
         if (!rec) {
           const card = document.createElement("div");
           card.className = "photo-card";
           card.innerHTML = `
+            <div class="photo-card-skeleton"><span class="card-spinner"></span></div>
             <img loading="lazy" decoding="async" alt="" />
+            <div class="photo-card-error hidden">
+              <span class="err-msg"></span>
+              <button class="photo-card-retry-btn" type="button"></button>
+            </div>
             <div class="sel-tint hidden" style="position:absolute;inset:0;background:color-mix(in srgb, var(--accent) 20%, transparent);pointer-events:none;"></div>
             <div class="photo-card-scrim"></div>
             <div class="select-badge hidden"></div>
@@ -4349,7 +4666,10 @@
             </div>
           `;
           const img = card.querySelector("img");
-          img.onload = () => img.classList.add("loaded");
+          const skel = card.querySelector(".photo-card-skeleton");
+          const errOverlay = card.querySelector(".photo-card-error");
+          const errMsg = card.querySelector(".err-msg");
+          const retryBtn = card.querySelector(".photo-card-retry-btn");
           const selTint = card.querySelector(".sel-tint");
           const selBadge = card.querySelector(".select-badge");
           const queuedPill = card.querySelector(".queued-pill");
@@ -4359,8 +4679,45 @@
           const heartIc = card.querySelector(".heart-ic");
           const heartCnt = card.querySelector(".heart-cnt");
 
-          rec = { el: card, img, selTint, selBadge, queuedPill, nameEl, subEl, heartBtn, heartIc, heartCnt, item, thumbUrl: "" };
+          rec = {
+            el: card, img, skel, errOverlay, errMsg, retryBtn,
+            selTint, selBadge, queuedPill, nameEl, subEl, heartBtn, heartIc, heartCnt,
+            item, thumbUrl: "", retryNonce: 0, triedFallback: false
+          };
           state.galleryCardNodes.set(item.photoId, rec);
+
+          img.onload = () => {
+            img.classList.add("loaded");
+            skel.classList.add("hidden");
+            errOverlay.classList.add("hidden");
+          };
+          img.onerror = () => {
+            if (!rec.triedFallback && rec.item?.thumbBase64 && isSafeHttpsUrl(rec.thumbUrl)) {
+              rec.triedFallback = true;
+              const fallbackSrc = getThumbObjectUrl(rec.item.photoId, rec.item.thumbBase64, rec.item.mimeType || "image/jpeg");
+              if (fallbackSrc) {
+                rec.thumbUrl = fallbackSrc;
+                img.src = fallbackSrc;
+                return;
+              }
+            }
+            skel.classList.add("hidden");
+            errMsg.textContent = t().imageLoadFailed;
+            retryBtn.textContent = t().tapToRetry;
+            errOverlay.classList.remove("hidden");
+          };
+          retryBtn.onclick = (e) => {
+            e.stopPropagation();
+            rec.retryNonce += 1;
+            rec.triedFallback = false;
+            errOverlay.classList.add("hidden");
+            skel.classList.remove("hidden");
+            img.classList.remove("loaded");
+            const base = resolvePhotoThumbSrc(rec.item);
+            const nextSrc = appendRetryParam(base, rec.retryNonce);
+            rec.thumbUrl = nextSrc;
+            img.src = nextSrc;
+          };
 
           heartBtn.onclick = (e) => {
             e.stopPropagation();
@@ -4406,11 +4763,18 @@
         }
 
         rec.item = item;
-        if (thumbUrl && rec.thumbUrl !== thumbUrl) {
+        if (thumbUrl && rec.thumbUrl !== thumbUrl && !rec.retryNonce) {
           rec.thumbUrl = thumbUrl;
+          rec.triedFallback = false;
+          rec.skel.classList.remove("hidden");
+          rec.errOverlay.classList.add("hidden");
+          rec.img.classList.remove("loaded");
           rec.img.alt = `Shot ${item.shotNumber || 1}`;
           rec.img.src = thumbUrl;
-          if (rec.img.complete) rec.img.classList.add("loaded");
+          if (rec.img.complete && rec.img.naturalWidth > 0) {
+            rec.img.classList.add("loaded");
+            rec.skel.classList.add("hidden");
+          }
         }
         rec.el.classList.toggle("selected", isSel);
         rec.selTint.classList.toggle("hidden", !isSel);
@@ -4541,15 +4905,54 @@
       }
     }
 
-    async function resolveFullBase64(item) {
-      if (item.fullBase64) return item.fullBase64;
+    async function fetchHttpsBytes(url) {
+      if (!isSafeHttpsUrl(url)) return null;
+      const res = await fetch(url, { mode: "cors", cache: "default" });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return new Uint8Array(await res.arrayBuffer());
+    }
+
+    async function resolveFullMedia(item) {
+      if (!item) return null;
+      if (item.fullBlob instanceof Blob) {
+        return {
+          url: cacheObjectUrl(state.fullUrlCache, 48, `fb_${item.photoId}_${item.fullBlob.size}`, item.fullBlob, item.mimeType || "image/webp"),
+          blob: item.fullBlob,
+          mimeType: item.mimeType || item.fullBlob.type || "image/webp"
+        };
+      }
+      const local = state.localShots.find((x) => x.photoId === item.photoId);
+      if (local?.fullBlob instanceof Blob) {
+        return {
+          url: cacheObjectUrl(state.fullUrlCache, 48, `fb_${item.photoId}_${local.fullBlob.size}`, local.fullBlob, local.mimeType || "image/webp"),
+          blob: local.fullBlob,
+          mimeType: local.mimeType || local.fullBlob.type || "image/webp"
+        };
+      }
+      if (isSafeHttpsUrl(item.fullUrl)) {
+        return { url: item.fullUrl, mimeType: item.mimeType || "image/webp" };
+      }
+      if (item.fullBase64) {
+        return {
+          url: getFullObjectUrl(item.photoId, item.fullBase64, item.mimeType || "image/jpeg"),
+          base64: item.fullBase64,
+          mimeType: item.mimeType || "image/jpeg"
+        };
+      }
       if (state.fullPayloadCache.has(item.photoId)) {
         const cached = state.fullPayloadCache.get(item.photoId);
         cacheFullPayloadLru(item.photoId, cached);
-        return cached;
+        return typeof cached === "string" && isSafeHttpsUrl(cached)
+          ? { url: cached, mimeType: item.mimeType || "image/webp" }
+          : { url: getFullObjectUrl(item.photoId, cached, item.mimeType || "image/jpeg"), base64: cached, mimeType: item.mimeType || "image/jpeg" };
       }
-      const local = state.localShots.find((x) => x.photoId === item.photoId);
-      if (local?.fullBase64) return local.fullBase64;
+      if (local?.fullBase64) {
+        return {
+          url: getFullObjectUrl(item.photoId, local.fullBase64, local.mimeType || "image/jpeg"),
+          base64: local.fullBase64,
+          mimeType: local.mimeType || "image/jpeg"
+        };
+      }
 
       if (state.inflightFullFetches.has(item.photoId)) {
         return state.inflightFullFetches.get(item.photoId);
@@ -4561,9 +4964,14 @@
             const res = await fetch(`/api/photo?id=${encodeURIComponent(item.photoId)}`, { cache: "no-store" });
             if (res.ok) {
               const data = await res.json();
+              if (isSafeHttpsUrl(data?.fullUrl)) {
+                cacheFullPayloadLru(item.photoId, data.fullUrl);
+                return { url: data.fullUrl, mimeType: data.mimeType || item.mimeType || "image/webp" };
+              }
               if (data?.fullBase64) {
+                const mime = data.mimeType || item.mimeType || "image/jpeg";
                 cacheFullPayloadLru(item.photoId, data.fullBase64);
-                return data.fullBase64;
+                return { url: getFullObjectUrl(item.photoId, data.fullBase64, mime), base64: data.fullBase64, mimeType: mime };
               }
             }
           } catch (_) {}
@@ -4572,14 +4980,22 @@
           try {
             const { doc, getDoc } = state.fbMod;
             const snap = await getDoc(doc(state.fbDb, "events", item.eventCode, "photoPayloads", item.photoId));
-            if (snap.exists() && snap.data().fullBase64) {
-              const full = snap.data().fullBase64;
-              cacheFullPayloadLru(item.photoId, full);
-              return full;
+            if (snap.exists()) {
+              const d = snap.data();
+              if (isSafeHttpsUrl(d.fullUrl)) {
+                cacheFullPayloadLru(item.photoId, d.fullUrl);
+                return { url: d.fullUrl, mimeType: d.mimeType || item.mimeType || "image/webp" };
+              }
+              if (d.fullBase64) {
+                const mime = d.mimeType || item.mimeType || "image/jpeg";
+                cacheFullPayloadLru(item.photoId, d.fullBase64);
+                return { url: getFullObjectUrl(item.photoId, d.fullBase64, mime), base64: d.fullBase64, mimeType: mime };
+              }
             }
           } catch (_) {}
         }
-        return item.thumbBase64;
+        const thumbFallback = resolvePhotoThumbSrc(item);
+        return thumbFallback ? { url: thumbFallback, mimeType: item.mimeType || "image/jpeg" } : null;
       })();
 
       state.inflightFullFetches.set(item.photoId, fetchPromise);
@@ -4588,6 +5004,37 @@
       } finally {
         state.inflightFullFetches.delete(item.photoId);
       }
+    }
+
+    async function resolveFullBytes(item) {
+      const media = await resolveFullMedia(item);
+      if (!media) return null;
+      if (media.blob instanceof Blob) {
+        const bytes = await blobToUint8Array(media.blob);
+        const mime = isWebpBytes(bytes) ? "image/webp" : (media.mimeType || "image/jpeg");
+        return { bytes, mimeType: mime };
+      }
+      if (media.base64) {
+        const bytes = base64ToUint8Array(media.base64);
+        const mime = isWebpBytes(bytes) ? "image/webp" : (media.mimeType || "image/jpeg");
+        return { bytes, mimeType: mime };
+      }
+      if (isSafeHttpsUrl(media.url)) {
+        try {
+          const bytes = await fetchHttpsBytes(media.url);
+          if (bytes) {
+            const mime = isWebpBytes(bytes) ? "image/webp" : (media.mimeType || "image/jpeg");
+            return { bytes, mimeType: mime };
+          }
+        } catch (_) {}
+      }
+      const fallbackThumb = item.thumbBlob instanceof Blob
+        ? await blobToUint8Array(item.thumbBlob)
+        : (item.thumbBase64 ? base64ToUint8Array(item.thumbBase64) : null);
+      if (fallbackThumb) {
+        return { bytes: fallbackThumb, mimeType: isWebpBytes(fallbackThumb) ? "image/webp" : "image/jpeg" };
+      }
+      return null;
     }
 
     function setDownloadProgress(label, completed, total) {
@@ -4612,13 +5059,14 @@
           const chunk = photos.slice(i, i + CONCURRENCY);
           await Promise.all(chunk.map(async (p, offset) => {
             const idx = i + offset;
-            const fullB64 = await resolveFullBase64(p);
+            const resolved = await resolveFullBytes(p);
             completed++;
             setDownloadProgress(t().buildingZip(completed, total), completed, total);
-            if (!fullB64) return;
+            if (!resolved?.bytes) return;
+            const ext = mimeToExtension(resolved.mimeType);
             const safeGuest = (p.guestName || "guest").replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 18);
-            const fileName = `SnapRoll_${code}_${String(p.shotNumber || idx + 1).padStart(2, "0")}_${safeGuest}.jpg`;
-            zipEntries.push({ name: fileName, bytes: base64ToUint8Array(fullB64) });
+            const fileName = `SnapRoll_${code}_${String(p.shotNumber || idx + 1).padStart(2, "0")}_${safeGuest}.${ext}`;
+            zipEntries.push({ name: fileName, bytes: resolved.bytes });
           }));
         }
         if (zipEntries.length) {
@@ -4631,15 +5079,16 @@
         for (let i = 0; i < total; i++) {
           const p = photos[i];
           setDownloadProgress(t().downloading(i + 1, total), i + 1, total);
-          const fullB64 = await resolveFullBase64(p);
-          if (!fullB64) continue;
+          const resolved = await resolveFullBytes(p);
+          if (!resolved?.bytes) continue;
+          const ext = mimeToExtension(resolved.mimeType);
           const safeGuest = (p.guestName || "guest").replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 18);
-          const fileName = `SnapRoll_${code}_${String(p.shotNumber || i + 1).padStart(2, "0")}_${safeGuest}.jpg`;
-          triggerBlobDownload(new Blob([base64ToUint8Array(fullB64)], { type: "image/jpeg" }), fileName);
+          const fileName = `SnapRoll_${code}_${String(p.shotNumber || i + 1).padStart(2, "0")}_${safeGuest}.${ext}`;
+          triggerBlobDownload(new Blob([resolved.bytes], { type: resolved.mimeType }), fileName);
           await new Promise((r) => setTimeout(r, 220));
         }
         showToast(t().savedPhotos(total));
-        trackAnalytics("photos_exported", { format: "jpg", count: total });
+        trackAnalytics("photos_exported", { format: "image", count: total });
       }
       setDownloadProgress(null, 0, 0);
     }
@@ -4647,39 +5096,72 @@
     // =========================================================================
     // 10. LIGHTBOX, QR PASS, HOST CONSOLE & QUEUE SHEET
     // =========================================================================
-    async function openLightbox(item) {
+    async function openLightbox(item, retryNonce = 0) {
       state.lightboxPhoto = item;
       const presetObj = FILM_PRESETS.find((x) => x.id === item.preset);
       const presetName = presetObj ? (presetObj.id === "NO_FILTER" ? t().noFilter : presetObj.name) : "";
       $("lbTitle").textContent = `${item.guestName || "Guest"} · #${item.shotNumber || 1}`;
       $("lbSub").textContent = `${presetName} ${item.dateStampText ? "· " + item.dateStampText : ""}`;
 
-      const cachedFull = item.fullBase64 || state.fullPayloadCache.get(item.photoId);
-      $("lbImage").src = cachedFull
-        ? getFullObjectUrl(item.photoId, cachedFull)
-        : getThumbObjectUrl(item.photoId, item.thumbBase64);
+      const lbImg = $("lbImage");
+      const lbLoading = $("lbLoadingPill");
+      const lbError = $("lbErrorBox");
+      lbError.classList.add("hidden");
+      lbLoading.classList.remove("hidden");
+
+      const immediateThumb = resolvePhotoThumbSrc(item);
+      if (immediateThumb && !retryNonce) {
+        lbImg.src = immediateThumb;
+      } else {
+        lbImg.removeAttribute("src");
+      }
+
       updateLightboxLikeBtn();
       $("lightbox").classList.add("open");
 
-      if (!cachedFull && (state.user || state.lanMode)) {
-        $("lbLoadingPill").classList.remove("hidden");
-        const full = await resolveFullBase64(item);
-        $("lbLoadingPill").classList.add("hidden");
-        if (state.lightboxPhoto?.photoId === item.photoId && full) {
-          $("lbImage").src = getFullObjectUrl(item.photoId, full);
+      lbImg.onload = () => {
+        if (state.lightboxPhoto?.photoId !== item.photoId) return;
+        lbLoading.classList.add("hidden");
+        lbError.classList.add("hidden");
+      };
+      lbImg.onerror = () => {
+        if (state.lightboxPhoto?.photoId !== item.photoId) return;
+        const fallback = resolvePhotoThumbSrc(item);
+        if (fallback && lbImg.src !== fallback && !retryNonce) {
+          lbImg.src = fallback;
+          lbLoading.classList.add("hidden");
+          return;
         }
+        lbLoading.classList.add("hidden");
+        lbError.classList.remove("hidden");
+      };
+
+      const fullMedia = await resolveFullMedia(item);
+      if (state.lightboxPhoto?.photoId !== item.photoId) return;
+      if (fullMedia?.url) {
+        const nextUrl = appendRetryParam(fullMedia.url, retryNonce);
+        if (lbImg.src !== nextUrl) {
+          lbLoading.classList.remove("hidden");
+          lbImg.src = nextUrl;
+        } else if (lbImg.complete && lbImg.naturalWidth > 0) {
+          lbLoading.classList.add("hidden");
+        }
+      } else {
+        lbLoading.classList.add("hidden");
+        if (!lbImg.getAttribute("src")) lbError.classList.remove("hidden");
       }
 
-      // Silently warm adjacent full-res photos in background for instant next-photo taps
+      // Silently warm adjacent full-res photos in background
       if (state.user || state.lanMode) {
         const items = getCombinedGalleryItems();
         const idx = items.findIndex((x) => x.photoId === item.photoId);
         [items[idx + 1], items[idx - 1]].filter(Boolean).forEach((neighbor) => {
-          if (!neighbor.fullBase64 && !state.fullPayloadCache.has(neighbor.photoId)) {
-            resolveFullBase64(neighbor).then((b64) => {
-              if (b64) getFullObjectUrl(neighbor.photoId, b64);
-            }).catch(() => {});
-          }
+          resolveFullMedia(neighbor).then((m) => {
+            if (m?.url && isSafeHttpsUrl(m.url)) {
+              const pre = new Image();
+              pre.src = m.url;
+            }
+          }).catch(() => {});
         });
       }
     }
@@ -4798,7 +5280,7 @@
         row.className = "mod-row";
         const img = document.createElement("img");
         img.className = "mod-thumb";
-        img.src = getThumbObjectUrl(p.photoId || p.id || "mod", p.thumbBase64);
+        img.src = resolvePhotoThumbSrc(p);
         img.decoding = "async";
         img.loading = "lazy";
         img.alt = "";
@@ -4904,7 +5386,7 @@
       $("queueConnSub").textContent = navigator.onLine ? s.queueConn : s.queueOff;
       $("queueConnSub").style.color = navigator.onLine ? "var(--emerald)" : "var(--amber)";
       const code = state.activeEvent?.eventCode;
-      const pending = state.localShots.filter((x) => (!code || x.eventCode === code) && x.status !== "UPLOADED");
+      const pending = getScopedLocalShots(code).filter((x) => x.status !== "UPLOADED");
       const list = $("queueList");
       list.textContent = "";
       if (!pending.length) {
@@ -4920,7 +5402,7 @@
         row.className = "mod-row";
         const img = document.createElement("img");
         img.className = "mod-thumb";
-        img.src = getThumbObjectUrl(sh.photoId || "q", sh.thumbBase64);
+        img.src = resolvePhotoThumbSrc(sh);
         img.decoding = "async";
         img.alt = "";
 
@@ -5076,12 +5558,14 @@
         const f = e.target.files?.[0]; e.target.value = "";
         if (!f) return;
         const img = await new Promise((res, rej) => {
-          const r = new FileReader();
-          r.onload = () => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = r.result; };
-          r.onerror = rej; r.readAsDataURL(f);
+          const url = URL.createObjectURL(f);
+          const i = new Image();
+          i.onload = () => { URL.revokeObjectURL(url); res(i); };
+          i.onerror = (err) => { URL.revokeObjectURL(url); rej(err); };
+          i.src = url;
         });
         playShutterSound();
-        const processed = processCanvasFilm(img, img.width, img.height, false);
+        const processed = await processCanvasFilm(img, img.width, img.height, false);
         await enqueueProcessedShot(processed);
       };
 
@@ -5293,6 +5777,7 @@
       $("queueRetryBtn").onclick = () => { flushUploadQueue(true); renderQueueSheet(); };
       $("coverSplashStartBtn").onclick = () => $("eventCoverSplash").classList.remove("open");
       $("lbCloseBtn").onclick = () => { $("lightbox").classList.remove("open"); state.lightboxPhoto = null; };
+      $("lbRetryBtn").onclick = () => { if (state.lightboxPhoto) openLightbox(state.lightboxPhoto, Date.now()); };
       $("lbLikeBtn").onclick = () => { if (state.lightboxPhoto) toggleLikePhoto(state.lightboxPhoto); };
       $("lbDownloadBtn").onclick = () => { if (state.lightboxPhoto) exportPhotosList([state.lightboxPhoto], false); };
 

@@ -312,6 +312,9 @@ class SnapRollViewModel(
                 shotNumber = doc.shotNumber.toInt(),
                 aspectRatio = doc.aspectRatio.toFloat().coerceIn(0.55f, 1.8f),
                 thumbBase64 = doc.thumbBase64,
+                thumbUrl = doc.thumbUrl,
+                fullUrl = doc.fullUrl,
+                mimeType = doc.mimeType.ifBlank { "image/jpeg" },
                 localThumbPath = local?.thumbLocalPath,
                 localFullPath = local?.fullLocalPath,
                 likeCount = (doc.likeCount + delta).coerceAtLeast(0L),
@@ -1077,16 +1080,19 @@ class SnapRollViewModel(
                 return@launch
             }
 
-            // 2. Fetch on-demand full-res payload from Firestore
-            val res = repository.fetchFullResBase64(item.eventCode, item.photoId)
+            // 2. Fetch on-demand full-res print from permanent Cloud Storage URL (or legacy Firestore payload)
+            val res = repository.fetchFullResBytes(
+                eventCode = item.eventCode,
+                photoId = item.photoId,
+                knownFullUrl = item.fullUrl
+            )
             res.fold(
-                onSuccess = { b64 ->
-                    val bytes = withContext(Dispatchers.Default) { Base64.decode(b64, Base64.DEFAULT) }
+                onSuccess = { bytes ->
                     fullResMemoryCache.put(item.photoId, bytes)
                     PhotoBitmapCache.decodeFullImage(PhotoBitmapCache.fullKey(item.photoId, bytes.size), bytes)
                     launch { PhotoBitmapCache.writeDiskFullBytes(appContext, item.photoId, bytes) }
                     if (_lightboxState.value.item?.photoId == item.photoId) {
-                        _lightboxState.update { it.copy(fullImageBytes = bytes, isLoadingFullRes = false) }
+                        _lightboxState.update { it.copy(fullImageBytes = bytes, isLoadingFullRes = false, errorMessage = null) }
                     }
                     prefetchAdjacentFullRes(item)
                 },
@@ -1099,7 +1105,7 @@ class SnapRollViewModel(
                             it.copy(
                                 fullImageBytes = thumbFallback,
                                 isLoadingFullRes = false,
-                                errorMessage = err.localizedMessage
+                                errorMessage = err.localizedMessage ?: "Failed to load full-resolution image"
                             )
                         }
                     }
@@ -1121,8 +1127,7 @@ class SnapRollViewModel(
                     fullResMemoryCache.put(neighbor.photoId, diskHit)
                     return@launch
                 }
-                repository.fetchFullResBase64(neighbor.eventCode, neighbor.photoId).onSuccess { b64 ->
-                    val bytes = withContext(Dispatchers.Default) { Base64.decode(b64, Base64.DEFAULT) }
+                repository.fetchFullResBytes(neighbor.eventCode, neighbor.photoId, neighbor.fullUrl).onSuccess { bytes ->
                     fullResMemoryCache.put(neighbor.photoId, bytes)
                     PhotoBitmapCache.writeDiskFullBytes(appContext, neighbor.photoId, bytes)
                 }
@@ -1140,7 +1145,8 @@ class SnapRollViewModel(
         val bytes = state.fullImageBytes ?: return
         viewModelScope.launch {
             _lightboxState.update { it.copy(isSavingToGallery = true) }
-            val fileName = "SnapRoll_${item.eventCode}_shot${item.shotNumber}_${item.photoId.takeLast(6)}.jpg"
+            val ext = if (item.mimeType == "image/webp") "webp" else "jpg"
+            val fileName = "SnapRoll_${item.eventCode}_shot${item.shotNumber}_${item.photoId.takeLast(6)}.$ext"
             val result = ExportManager.saveJpegToGallery(
                 context = appContext,
                 jpegBytes = bytes,
@@ -1250,8 +1256,7 @@ class SnapRollViewModel(
             }
         }
         if (local != null) return local
-        val remote = repository.fetchFullResBase64(item.eventCode, item.photoId).getOrNull() ?: return null
-        return withContext(Dispatchers.Default) { Base64.decode(remote, Base64.DEFAULT) }
+        return repository.fetchFullResBytes(item.eventCode, item.photoId, item.fullUrl).getOrNull()
     }
 
     // --- Host Moderation & Bulk Export ---
@@ -1483,8 +1488,7 @@ class SnapRollViewModel(
             }
         }
         if (local != null) return local
-        val remote = repository.fetchFullResBase64(photo.eventCode, photo.id).getOrNull() ?: return null
-        return withContext(Dispatchers.Default) { Base64.decode(remote, Base64.DEFAULT) }
+        return repository.fetchFullResBytes(photo.eventCode, photo.id, photo.fullUrl).getOrNull()
     }
 
     private companion object {

@@ -244,6 +244,9 @@ class GuestWebServer(
                                             .put("dateStampText", doc.dateStampText)
                                             .put("shotNumber", doc.shotNumber)
                                             .put("aspectRatio", doc.aspectRatio)
+                                            .put("thumbUrl", doc.thumbUrl)
+                                            .put("fullUrl", doc.fullUrl)
+                                            .put("mimeType", doc.mimeType)
                                             .put("thumbBase64", doc.thumbBase64)
                                             .put("likeCount", doc.likeCount)
                                             .put("createdAtMs", doc.createdAt?.toDate()?.time ?: 0L)
@@ -259,10 +262,27 @@ class GuestWebServer(
                         if (event == null || !VALID_ID_REGEX.matches(photoId)) {
                             writeJson(output, 400, JSONObject().put("error", "Invalid event or photo id"))
                         } else {
-                            val res = repository.fetchFullResBase64(event.eventCode, photoId)
+                            val knownFullUrl = cachedGalleryDocs
+                                .firstOrNull { it.id == photoId }
+                                ?.fullUrl
+                                .orEmpty()
+                            val res = repository.fetchFullResBytes(event.eventCode, photoId, knownFullUrl)
                             res.fold(
-                                onSuccess = { b64 ->
-                                    writeJson(output, 200, JSONObject().put("fullBase64", b64))
+                                onSuccess = { bytes ->
+                                    val isWebp = bytes.size >= 12 &&
+                                        bytes[0] == 'R'.code.toByte() && bytes[1] == 'I'.code.toByte() &&
+                                        bytes[2] == 'F'.code.toByte() && bytes[3] == 'F'.code.toByte() &&
+                                        bytes[8] == 'W'.code.toByte() && bytes[9] == 'E'.code.toByte() &&
+                                        bytes[10] == 'B'.code.toByte() && bytes[11] == 'P'.code.toByte()
+                                    val mime = if (isWebp) "image/webp" else "image/jpeg"
+                                    val b64 = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+                                    writeJson(
+                                        output,
+                                        200,
+                                        JSONObject()
+                                            .put("fullBase64", b64)
+                                            .put("mimeType", mime)
+                                    )
                                 },
                                 onFailure = {
                                     writeJson(output, 404, JSONObject().put("error", "Photo not found"))
@@ -283,10 +303,24 @@ class GuestWebServer(
                             val json = JSONObject(String(bodyBytes, Charsets.UTF_8))
                             val thumbB64 = json.optString("thumbBase64", "")
                             val fullB64 = json.optString("fullBase64", "")
-                            if (thumbB64.length !in 10..160_000 || fullB64.length !in 10..850_000) {
+                            if (thumbB64.length !in 10..700_000 || fullB64.length !in 10..800_000) {
                                 writeJson(output, 400, JSONObject().put("error", "Invalid image payload size"))
                                 return
                             }
+                            val thumbBytes = runCatching {
+                                android.util.Base64.decode(thumbB64.substringAfter("base64,"), android.util.Base64.DEFAULT)
+                            }.getOrNull()
+                            val fullBytes = runCatching {
+                                android.util.Base64.decode(fullB64.substringAfter("base64,"), android.util.Base64.DEFAULT)
+                            }.getOrNull()
+                            if (thumbBytes == null || fullBytes == null || thumbBytes.isEmpty() || fullBytes.isEmpty() ||
+                                thumbBytes.size > 512_000 || fullBytes.size > 512_000
+                            ) {
+                                writeJson(output, 400, JSONObject().put("error", "Compressed image must be under 500 KB"))
+                                return
+                            }
+                            val rawMime = json.optString("mimeType", "image/jpeg").lowercase()
+                            val safeMime = if (rawMime.contains("webp")) "image/webp" else "image/jpeg"
                             val photoId = SnapRollRepository.generateSortablePhotoId()
                             val rawPreset = json.optString("preset", "RUBY_NOIR")
                             val safePreset = if (rawPreset in VALID_PRESETS) rawPreset else "RUBY_NOIR"
@@ -299,8 +333,9 @@ class GuestWebServer(
                                 dateStampText = json.optString("dateStampText", "").take(16),
                                 shotNumber = json.optInt("shotNumber", 1).coerceIn(1, 100),
                                 aspectRatio = json.optDouble("aspectRatio", 0.75).coerceIn(0.4, 2.5),
-                                thumbBase64 = thumbB64,
-                                fullBase64 = fullB64,
+                                thumbBytes = thumbBytes,
+                                fullBytes = fullBytes,
+                                mimeType = safeMime,
                                 width = json.optInt("width", 960).coerceIn(64, 4096),
                                 height = json.optInt("height", 1280).coerceIn(64, 4096),
                                 skipGuestShotIncrement = true
@@ -313,7 +348,7 @@ class GuestWebServer(
                                 },
                                 onFailure = { err ->
                                     Log.w(TAG, "LAN upload failed", err)
-                                    writeJson(output, 500, JSONObject().put("error", "Upload failed"))
+                                    writeJson(output, 500, JSONObject().put("error", err.message ?: "Upload failed"))
                                 }
                             )
                         }
@@ -395,6 +430,9 @@ class GuestWebServer(
             append("HTTP/1.1 ").append(status).append(' ').append(statusText).append("\r\n")
             append("Content-Type: ").append(contentType).append("\r\n")
             append("Content-Length: ").append(body.size).append("\r\n")
+            append("Access-Control-Allow-Origin: *\r\n")
+            append("Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n")
+            append("Access-Control-Allow-Headers: Content-Type\r\n")
             append("X-Content-Type-Options: nosniff\r\n")
             append("X-Frame-Options: DENY\r\n")
             append("Referrer-Policy: no-referrer\r\n")

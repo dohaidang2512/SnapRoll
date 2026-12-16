@@ -124,6 +124,13 @@ data class EventPhotoDoc(
     val shotNumber: Long = 1L,
     val aspectRatio: Double = 0.75,
     val thumbBase64: String = "",
+    val thumbUrl: String = "",
+    val fullUrl: String = "",
+    val storagePath: String = "",
+    val mimeType: String = "image/jpeg",
+    val width: Long = 0L,
+    val height: Long = 0L,
+    val byteSize: Long = 0L,
     val likeCount: Long = 0L,
     val hiddenByHost: Boolean = false,
     @ServerTimestamp val createdAt: Timestamp? = null,
@@ -140,6 +147,29 @@ data class PhotoPayloadDoc(
     val guestUid: String = "",
     val hostUid: String = "",
     val fullBase64: String = "",
+    val fullUrl: String = "",
+    val storagePath: String = "",
+    val mimeType: String = "image/jpeg",
+    val byteSize: Long = 0L,
+    val width: Long = 0L,
+    val height: Long = 0L,
+    @ServerTimestamp val createdAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class UserPhotoDoc(
+    @DocumentId val id: String = "",
+    val photoId: String = "",
+    val eventCode: String = "",
+    val guestUid: String = "",
+    val preset: String = FilmPreset.RUBY_NOIR.name,
+    val shotNumber: Long = 1L,
+    val fullUrl: String = "",
+    val thumbUrl: String = "",
+    val storagePath: String = "",
+    val mimeType: String = "image/webp",
+    val byteSize: Long = 0L,
     val width: Long = 0L,
     val height: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null
@@ -188,6 +218,9 @@ data class GalleryPhotoItem(
     val shotNumber: Int,
     val aspectRatio: Float,
     val thumbBase64: String,
+    val thumbUrl: String = "",
+    val fullUrl: String = "",
+    val mimeType: String = "image/jpeg",
     val localThumbPath: String? = null,
     val localFullPath: String? = null,
     val likeCount: Long = 0L,

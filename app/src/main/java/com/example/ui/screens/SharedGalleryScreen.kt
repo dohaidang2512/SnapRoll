@@ -887,7 +887,8 @@ private fun SharedGalleryPhotoCard(
                 localFilePath = item.localThumbPath,
                 contentDescription = "Film frame ${item.shotNumber} by ${item.guestName}",
                 modifier = Modifier.fillMaxSize(),
-                contentScale = ContentScale.Crop
+                contentScale = ContentScale.Crop,
+                imageUrl = item.thumbUrl
             )
 
             // Dim scrim when selected

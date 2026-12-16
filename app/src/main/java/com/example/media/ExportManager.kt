@@ -24,6 +24,27 @@ data class ExportProgress(
 
 object ExportManager {
 
+    private fun isWebPBytes(bytes: ByteArray): Boolean {
+        return bytes.size >= 12 &&
+            bytes[0] == 'R'.code.toByte() &&
+            bytes[1] == 'I'.code.toByte() &&
+            bytes[2] == 'F'.code.toByte() &&
+            bytes[3] == 'F'.code.toByte() &&
+            bytes[8] == 'W'.code.toByte() &&
+            bytes[9] == 'E'.code.toByte() &&
+            bytes[10] == 'B'.code.toByte() &&
+            bytes[11] == 'P'.code.toByte()
+    }
+
+    private fun normalizeImageFileName(baseFileName: String, bytes: ByteArray): Pair<String, String> {
+        val isWebP = isWebPBytes(bytes)
+        val ext = if (isWebP) "webp" else "jpg"
+        val mime = if (isWebP) "image/webp" else "image/jpeg"
+        val stem = baseFileName.replace(Regex("[^a-zA-Z0-9._\\-]"), "_")
+            .replace(Regex("\\.(jpe?g|webp|png)$", RegexOption.IGNORE_CASE), "")
+        return "$stem.$ext" to mime
+    }
+
     suspend fun saveJpegToGallery(
         context: Context,
         jpegBytes: ByteArray,
@@ -43,12 +64,12 @@ object ExportManager {
             )
         }
         try {
-            val safeFileName = fileName.replace(Regex("[^a-zA-Z0-9._\\-]"), "_")
+            val (safeFileName, detectedMime) = normalizeImageFileName(fileName, jpegBytes)
             val resolver = context.contentResolver
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val values = ContentValues().apply {
                     put(MediaStore.Images.Media.DISPLAY_NAME, safeFileName)
-                    put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+                    put(MediaStore.Images.Media.MIME_TYPE, detectedMime)
                     put(
                         MediaStore.Images.Media.RELATIVE_PATH,
                         "${Environment.DIRECTORY_PICTURES}/SnapRoll/$albumSubfolder"
@@ -135,9 +156,11 @@ object ExportManager {
                             total = total
                         )
                         val bytes = resolveFullBytes(photo)
-                            ?: Base64.decode(photo.thumbBase64, Base64.DEFAULT)
+                            ?: photo.thumbBase64.takeIf { it.isNotBlank() }?.let { Base64.decode(it, Base64.DEFAULT) }
+                            ?: return@forEachIndexed
                         val guestSlug = photo.guestName.replace(Regex("[^a-zA-Z0-9]+"), "_").take(16)
-                        val entryName = "${photo.eventCode}_${String.format("%03d", index + 1)}_${guestSlug}_shot${photo.shotNumber}.jpg"
+                        val ext = if (isWebPBytes(bytes)) "webp" else "jpg"
+                        val entryName = "${photo.eventCode}_${String.format("%03d", index + 1)}_${guestSlug}_shot${photo.shotNumber}.$ext"
                         zip.putNextEntry(ZipEntry(entryName))
                         zip.write(bytes)
                         zip.closeEntry()
@@ -200,9 +223,11 @@ object ExportManager {
                     total = total
                 )
                 val bytes = resolveFullBytes(photo)
-                    ?: Base64.decode(photo.thumbBase64, Base64.DEFAULT)
+                    ?: photo.thumbBase64.takeIf { it.isNotBlank() }?.let { Base64.decode(it, Base64.DEFAULT) }
+                    ?: return@forEachIndexed
                 val guestSlug = photo.guestName.replace(Regex("[^a-zA-Z0-9]+"), "_").take(16)
-                val fileName = "SnapRoll_${eventCode}_${String.format("%03d", index + 1)}_${guestSlug}.jpg"
+                val ext = if (isWebPBytes(bytes)) "webp" else "jpg"
+                val fileName = "SnapRoll_${eventCode}_${String.format("%03d", index + 1)}_${guestSlug}.$ext"
                 val saved = saveJpegToGallery(context, bytes, fileName, eventCode, showNotification = false)
                 if (saved.isSuccess) savedCount++
             }
@@ -262,7 +287,8 @@ object ExportManager {
                     ?: item.thumbBase64.takeIf { it.isNotBlank() }?.let { Base64.decode(it, Base64.DEFAULT) }
                     ?: return@forEachIndexed
                 val guestSlug = item.guestName.replace(Regex("[^a-zA-Z0-9]+"), "_").take(16)
-                val fileName = "SnapRoll_${eventCode}_shot${item.shotNumber}_${guestSlug}_${item.photoId.takeLast(5)}.jpg"
+                val ext = if (isWebPBytes(bytes)) "webp" else "jpg"
+                val fileName = "SnapRoll_${eventCode}_shot${item.shotNumber}_${guestSlug}_${item.photoId.takeLast(5)}.$ext"
                 val saved = saveJpegToGallery(context, bytes, fileName, eventCode, showNotification = false)
                 if (saved.isSuccess) savedCount++
             }
@@ -324,7 +350,8 @@ object ExportManager {
                             ?: item.thumbBase64.takeIf { it.isNotBlank() }?.let { Base64.decode(it, Base64.DEFAULT) }
                             ?: return@forEachIndexed
                         val guestSlug = item.guestName.replace(Regex("[^a-zA-Z0-9]+"), "_").take(16)
-                        val entryName = "${item.eventCode}_${String.format("%03d", index + 1)}_${guestSlug}_shot${item.shotNumber}.jpg"
+                        val ext = if (isWebPBytes(bytes)) "webp" else "jpg"
+                        val entryName = "${item.eventCode}_${String.format("%03d", index + 1)}_${guestSlug}_shot${item.shotNumber}.$ext"
                         zip.putNextEntry(ZipEntry(entryName))
                         zip.write(bytes)
                         zip.closeEntry()

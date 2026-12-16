@@ -1,0 +1,22 @@
+[
+  {
+    "origin": [
+      "https://snaproll-five.vercel.app",
+      "https://gen-lang-client-0551619199.web.app",
+      "https://gen-lang-client-0551619199.firebaseapp.com",
+      "http://localhost:3000",
+      "http://localhost:5000",
+      "http://localhost:8080",
+      "http://127.0.0.1:8080"
+    ],
+    "method": ["GET", "HEAD", "OPTIONS"],
+    "maxAgeSeconds": 3600,
+    "responseHeader": [
+      "Content-Type",
+      "Content-Length",
+      "ETag",
+      "Cache-Control",
+      "x-goog-meta-*"
+    ]
+  }
+]

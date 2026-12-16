@@ -725,7 +725,125 @@ test("Host can delete event roll even when photoPayload doc is missing, while no
   );
 });
 
+test("Cloud Storage URL-backed photo uploads, /users/{uid}/photos records, and strict validation", async () => {
+  await seedEventAndGuest();
+  const guestDb = testEnv.authenticatedContext(GUEST_UID).firestore();
+  const outsiderDb = testEnv.authenticatedContext(OUTSIDER_UID).firestore();
 
+  const thumbUrl = `https://firebasestorage.googleapis.com/v0/b/gen-lang-client-0551619199.firebasestorage.app/o/users%2F${GUEST_UID}%2Fevents%2F${EVENT_CODE}%2F${PHOTO_ID}_thumb.webp?alt=media`;
+  const fullUrl = `https://firebasestorage.googleapis.com/v0/b/gen-lang-client-0551619199.firebasestorage.app/o/users%2F${GUEST_UID}%2Fevents%2F${EVENT_CODE}%2F${PHOTO_ID}_full.webp?alt=media`;
+  const storagePath = `users/${GUEST_UID}/events/${EVENT_CODE}/${PHOTO_ID}_full.webp`;
 
+  const eventRef = guestDb.collection("events").doc(EVENT_CODE);
+  const photoRef = eventRef.collection("photos").doc(PHOTO_ID);
+  const payloadRef = eventRef.collection("photoPayloads").doc(PHOTO_ID);
+  const userPhotoRef = guestDb.collection("users").doc(GUEST_UID).collection("photos").doc(PHOTO_ID);
+  const guestRef = eventRef.collection("guests").doc(GUEST_UID);
 
+  // Valid 5-op atomic WriteBatch with Cloud Storage URLs (no Base64 payload needed)
+  const batch = guestDb.batch();
+  batch.set(photoRef, {
+    eventCode: EVENT_CODE,
+    feedKey: `${EVENT_CODE}_VISIBLE`,
+    guestUid: GUEST_UID,
+    hostUid: HOST_UID,
+    guestName: "Bob",
+    preset: "WARM_GOLD",
+    dateStampText: "26'12'15",
+    shotNumber: 1,
+    aspectRatio: 0.75,
+    thumbUrl,
+    fullUrl,
+    storagePath,
+    mimeType: "image/webp",
+    width: 960,
+    height: 1280,
+    byteSize: 284120,
+    likeCount: 0,
+    hiddenByHost: false,
+    createdAt: pastDate(4000),
+    updatedAt: pastDate(4000),
+  });
+  batch.set(payloadRef, {
+    eventCode: EVENT_CODE,
+    guestUid: GUEST_UID,
+    hostUid: HOST_UID,
+    fullUrl,
+    storagePath,
+    mimeType: "image/webp",
+    byteSize: 284120,
+    width: 960,
+    height: 1280,
+    createdAt: pastDate(4000),
+  });
+  batch.set(userPhotoRef, {
+    photoId: PHOTO_ID,
+    eventCode: EVENT_CODE,
+    guestUid: GUEST_UID,
+    preset: "WARM_GOLD",
+    shotNumber: 1,
+    fullUrl,
+    thumbUrl,
+    storagePath,
+    mimeType: "image/webp",
+    byteSize: 284120,
+    width: 960,
+    height: 1280,
+    createdAt: pastDate(4000),
+  });
+  batch.update(eventRef, { totalPhotosCount: 1, updatedAt: pastDate(3000) });
+  batch.update(guestRef, { shotsTaken: 1, updatedAt: pastDate(3000) });
+  await assertSucceeds(batch.commit());
 
+  // Guest can list own /users/{uid}/photos
+  await assertSucceeds(guestDb.collection("users").doc(GUEST_UID).collection("photos").get());
+
+  // Outsider cannot read or write Guest's /users/{uid}/photos
+  await assertFails(outsiderDb.collection("users").doc(GUEST_UID).collection("photos").get());
+  await assertFails(
+    outsiderDb.collection("users").doc(GUEST_UID).collection("photos").doc("spoof_1").set({
+      photoId: "spoof_1",
+      eventCode: EVENT_CODE,
+      fullUrl,
+      thumbUrl,
+      storagePath,
+      mimeType: "image/webp",
+      byteSize: 120000,
+      width: 960,
+      height: 1280,
+      createdAt: pastDate(1000),
+    })
+  );
+
+  // Oversized > 512000 bytes must fail
+  await assertFails(
+    guestDb.collection("users").doc(GUEST_UID).collection("photos").doc("oversized_1").set({
+      photoId: "oversized_1",
+      eventCode: EVENT_CODE,
+      fullUrl,
+      thumbUrl,
+      storagePath,
+      mimeType: "image/webp",
+      byteSize: 600000,
+      width: 960,
+      height: 1280,
+      createdAt: pastDate(1000),
+    })
+  );
+
+  // Non-HTTPS or spoofed UID storagePath must fail
+  await assertFails(
+    guestDb.collection("users").doc(GUEST_UID).collection("photos").doc("badpath_1").set({
+      photoId: "badpath_1",
+      eventCode: EVENT_CODE,
+      fullUrl: "http://insecure.example.com/photo.webp",
+      thumbUrl,
+      storagePath: `users/${OUTSIDER_UID}/events/${EVENT_CODE}/hack.webp`,
+      mimeType: "image/webp",
+      byteSize: 120000,
+      width: 960,
+      height: 1280,
+      createdAt: pastDate(1000),
+    })
+  );
+});
