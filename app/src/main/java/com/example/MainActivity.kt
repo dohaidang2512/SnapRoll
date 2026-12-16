@@ -7,8 +7,11 @@ import android.util.Base64
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -43,6 +46,7 @@ import com.example.ai.configureAppCheck
 import com.example.auth.findActivity
 import com.example.auth.signOutUser
 import com.example.data.local.SnapRollLocalDatabase
+import com.example.data.remote.GoogleDriveService
 import com.example.data.remote.SnapRollRepository
 import com.example.ui.i18n.AppLanguage
 import com.example.ui.i18n.LanguagePrefs
@@ -53,6 +57,7 @@ import com.example.ui.screens.EventHubScreen
 import com.example.ui.screens.EventPassQrDialog
 import com.example.ui.screens.FullscreenLightboxOverlay
 import com.example.ui.screens.GeminiStudioBottomSheet
+import com.example.ui.screens.GoogleDriveCloudSheet
 import com.example.ui.screens.HostConsoleBottomSheet
 import com.example.ui.screens.SharedGalleryScreen
 import com.example.ui.screens.ThemeAndLanguageSheet
@@ -64,6 +69,9 @@ import com.example.ui.theme.PureFrost
 import com.example.ui.theme.SnapRollTheme
 import com.example.viewmodel.ActiveTab
 import com.example.viewmodel.SnapRollViewModel
+import com.google.android.gms.auth.api.identity.AuthorizationRequest
+import com.google.android.gms.auth.api.identity.Identity
+import com.google.android.gms.common.api.Scope
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
@@ -295,6 +303,7 @@ private fun SnapRollAuthenticatedApp(
     val isSelectionMode by viewModel.isSelectionMode.collectAsStateWithLifecycle()
     val selectedPhotoIds by viewModel.selectedPhotoIds.collectAsStateWithLifecycle()
     val downloadProgress by viewModel.downloadProgress.collectAsStateWithLifecycle()
+    val driveCloudState by viewModel.driveCloudState.collectAsStateWithLifecycle()
 
     val photoAiState by geminiViewModel.photoAiState.collectAsStateWithLifecycle()
     val eventStoryState by geminiViewModel.eventStoryState.collectAsStateWithLifecycle()
@@ -303,8 +312,59 @@ private fun SnapRollAuthenticatedApp(
 
     var showQrPassDialog by remember { mutableStateOf(false) }
     var showGeminiStudio by remember { mutableStateOf(false) }
+    var showDriveCloudSheet by remember { mutableStateOf(false) }
     var geminiInitialTab by remember { mutableIntStateOf(0) }
     val snackbarHostState = remember { SnackbarHostState() }
+
+    val driveAuthLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        val act = activity ?: return@rememberLauncherForActivityResult
+        try {
+            val authResult = Identity.getAuthorizationClient(act).getAuthorizationResultFromIntent(result.data)
+            val token = authResult.accessToken
+            if (!token.isNullOrBlank()) {
+                viewModel.setDriveAccessToken(token)
+            } else {
+                viewModel.showMessage("Google Drive access was not granted")
+            }
+        } catch (e: Exception) {
+            viewModel.showMessage(e.localizedMessage ?: "Google Drive authorization cancelled")
+        }
+    }
+
+    val requestDriveAuthorization: () -> Unit = {
+        val act = activity
+        if (act == null) {
+            viewModel.showMessage("Unable to start Google Drive authorization")
+        } else {
+            val request = AuthorizationRequest.builder()
+                .setRequestedScopes(listOf(Scope(GoogleDriveService.SCOPE_DRIVE_FILE)))
+                .build()
+            Identity.getAuthorizationClient(act)
+                .authorize(request)
+                .addOnSuccessListener { authResult ->
+                    if (authResult.hasResolution()) {
+                        val pendingIntent = authResult.pendingIntent
+                        if (pendingIntent != null) {
+                            driveAuthLauncher.launch(
+                                IntentSenderRequest.Builder(pendingIntent.intentSender).build()
+                            )
+                        }
+                    } else {
+                        val token = authResult.accessToken
+                        if (!token.isNullOrBlank()) {
+                            viewModel.setDriveAccessToken(token)
+                        } else {
+                            viewModel.showMessage("Could not retrieve Google Drive token")
+                        }
+                    }
+                }
+                .addOnFailureListener { err ->
+                    viewModel.showMessage(err.localizedMessage ?: "Google Drive authorization failed")
+                }
+        }
+    }
 
     LaunchedEffect(lightboxState.item?.photoId) {
         geminiViewModel.resetPhotoInsightFor(lightboxState.item?.photoId)
@@ -320,6 +380,7 @@ private fun SnapRollAuthenticatedApp(
     BackHandler(enabled = activeEventCode != null) {
         when {
             showEventCoverIntro -> viewModel.dismissEventCoverIntro()
+            showDriveCloudSheet -> showDriveCloudSheet = false
             showGeminiStudio -> showGeminiStudio = false
             lightboxState.item != null -> viewModel.closeLightbox()
             hostConsoleState.isOpen -> viewModel.closeHostConsole()
@@ -380,6 +441,8 @@ private fun SnapRollAuthenticatedApp(
                             viewModel.showMessage(msg)
                         },
                         onRetryQueue = viewModel::retryOfflineUploadsNow,
+                        onDiscardQueuedShot = viewModel::discardFailedShot,
+                        onOpenDriveCloud = { showDriveCloudSheet = true },
                         onOpenQrPass = {
                             viewModel.ensureWebServerStarted()
                             showQrPassDialog = true
@@ -423,6 +486,7 @@ private fun SnapRollAuthenticatedApp(
                             viewModel.ensureWebServerStarted()
                             showQrPassDialog = true
                         },
+                        onOpenDriveCloud = { showDriveCloudSheet = true },
                         onOpenHostConsole = viewModel::openHostConsole,
                         onOpenAppearance = onOpenAppearance,
                         onOpenGeminiStudio = {
@@ -523,6 +587,21 @@ private fun SnapRollAuthenticatedApp(
                     onUpdatePublicWebBaseUrl = viewModel::setPublicWebBaseUrl,
                     onDismiss = { showQrPassDialog = false },
                     onCopied = { msg -> viewModel.showMessage(msg) }
+                )
+            }
+
+            if (showDriveCloudSheet && activeEvent != null) {
+                val currentEvent = activeEvent!!
+                GoogleDriveCloudSheet(
+                    eventTitle = currentEvent.title,
+                    eventCode = currentEvent.eventCode,
+                    driveState = driveCloudState,
+                    onConnectDrive = requestDriveAuthorization,
+                    onToggleAutoBackup = viewModel::setDriveAutoBackup,
+                    onBackupRollToDrive = viewModel::backupEventRollToDrive,
+                    onRefreshDrivePhotos = viewModel::loadDriveImages,
+                    onImportDrivePhotoToWeb = viewModel::importDrivePhotoToEvent,
+                    onDismiss = { showDriveCloudSheet = false }
                 )
             }
 

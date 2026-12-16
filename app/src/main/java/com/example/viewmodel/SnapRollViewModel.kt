@@ -23,6 +23,9 @@ import com.example.data.model.JoinedEventRef
 import com.example.data.model.RevealMode
 import com.example.data.model.UiState
 import com.example.data.model.UserPreferencesDoc
+import com.example.data.remote.DriveApiException
+import com.example.data.remote.DriveImageItem
+import com.example.data.remote.GoogleDriveService
 import com.example.data.remote.SnapRollRepository
 import com.example.ui.i18n.AppLanguage
 import com.example.ui.i18n.LanguagePrefs
@@ -98,6 +101,17 @@ data class HostConsoleState(
     val statusMessage: String? = null
 )
 
+data class DriveCloudUiState(
+    val isConnected: Boolean = false,
+    val autoBackupEnabled: Boolean = false,
+    val backupProgress: ExportProgress? = null,
+    val lastFolderUrl: String? = null,
+    val driveImages: List<DriveImageItem> = emptyList(),
+    val isLoadingImages: Boolean = false,
+    val importingFileId: String? = null,
+    val statusMessage: String? = null
+)
+
 class SnapRollViewModel(
     private val appContext: Context,
     private val repository: SnapRollRepository,
@@ -106,12 +120,28 @@ class SnapRollViewModel(
     val currentUserDisplayName: String
 ) : ViewModel() {
 
+    @Volatile
+    private var driveAccessToken: String? = null
+
+    private val driveFolderIdCache = mutableMapOf<String, Pair<String, String>>()
+
+    private val _driveCloudState = MutableStateFlow(
+        DriveCloudUiState(
+            autoBackupEnabled = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getBoolean(KEY_DRIVE_AUTO_BACKUP, true)
+        )
+    )
+    val driveCloudState: StateFlow<DriveCloudUiState> = _driveCloudState.asStateFlow()
+
     private val uploadQueueManager = UploadQueueManager(
         context = appContext,
         dao = pendingShotDao,
         repository = repository,
         userId = currentUserId,
-        scope = viewModelScope
+        scope = viewModelScope,
+        onShotUploaded = { shot, fullBytes ->
+            autoBackupShotToDriveIfEnabled(shot, fullBytes)
+        }
     )
 
     @Volatile
@@ -905,6 +935,262 @@ class SnapRollViewModel(
         _snackbarMessage.value = "Retrying queued film uploads…"
     }
 
+    fun discardFailedShot(photoId: String) {
+        uploadQueueManager.discardShot(photoId)
+        _snackbarMessage.value = "Removed item from upload queue"
+    }
+
+    // --- Google Drive Permanent Cloud Backup & Drive-to-Web Upload ---
+    fun setDriveAccessToken(token: String?) {
+        val clean = token?.trim()?.takeIf { it.isNotBlank() }
+        driveAccessToken = clean
+        _driveCloudState.update {
+            it.copy(
+                isConnected = clean != null,
+                statusMessage = if (clean != null) "Google Drive connected for permanent cloud backup" else null
+            )
+        }
+        if (clean != null) {
+            _snackbarMessage.value = "Google Drive connected!"
+            loadDriveImages()
+        }
+    }
+
+    fun setDriveAutoBackup(enabled: Boolean) {
+        appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_DRIVE_AUTO_BACKUP, enabled)
+            .apply()
+        _driveCloudState.update { it.copy(autoBackupEnabled = enabled) }
+    }
+
+    private suspend fun getOrEnsureDriveFolder(token: String, eventCode: String, eventTitle: String): Pair<String, String>? {
+        driveFolderIdCache[eventCode]?.let { return it }
+        val res = GoogleDriveService.ensureEventFolder(token, eventTitle, eventCode)
+        val folder = res.getOrNull() ?: return null
+        val pair = folder.folderId to folder.webViewLink
+        driveFolderIdCache[eventCode] = pair
+        _driveCloudState.update { it.copy(lastFolderUrl = folder.webViewLink) }
+        return pair
+    }
+
+    private suspend fun autoBackupShotToDriveIfEnabled(shot: PendingShotEntity, fullBytes: ByteArray) {
+        val token = driveAccessToken ?: return
+        if (!_driveCloudState.value.autoBackupEnabled) return
+        val eventTitle = _activeEvent.value?.takeIf { it.eventCode == shot.eventCode }?.title ?: "SnapRoll Event"
+        val folder = getOrEnsureDriveFolder(token, shot.eventCode, eventTitle) ?: return
+        val fileName = "SnapRoll_${shot.eventCode}_shot${shot.shotNumber}_${shot.photoId.takeLast(6)}.jpg"
+        val uploadRes = GoogleDriveService.uploadPhoto(token, fullBytes, fileName, folder.first)
+        if (uploadRes.isFailure) {
+            val err = uploadRes.exceptionOrNull()
+            if (err is DriveApiException && err.statusCode == 401) {
+                driveAccessToken = null
+                _driveCloudState.update {
+                    it.copy(isConnected = false, statusMessage = "Google Drive session expired — reconnect to continue backup")
+                }
+            }
+        }
+    }
+
+    fun backupEventRollToDrive() {
+        val token = driveAccessToken
+        val event = _activeEvent.value
+        if (token.isNullOrBlank()) {
+            _driveCloudState.update { it.copy(statusMessage = "Tap Connect Google Drive first") }
+            return
+        }
+        if (event == null) {
+            _driveCloudState.update { it.copy(statusMessage = "Open an event roll to back up") }
+            return
+        }
+        val items = displayGalleryItems.value
+        if (items.isEmpty()) {
+            _driveCloudState.update { it.copy(statusMessage = "No photos in this roll yet to back up") }
+            return
+        }
+
+        viewModelScope.launch {
+            _driveCloudState.update {
+                it.copy(
+                    backupProgress = ExportProgress(0, items.size, "Preparing SnapRoll Drive folder…"),
+                    statusMessage = null
+                )
+            }
+            val folderRes = GoogleDriveService.ensureEventFolder(token, event.title, event.eventCode)
+            val folder = folderRes.getOrElse { err ->
+                if (err is DriveApiException && err.statusCode == 401) {
+                    driveAccessToken = null
+                    _driveCloudState.update {
+                        it.copy(isConnected = false, backupProgress = null, statusMessage = err.message)
+                    }
+                } else {
+                    _driveCloudState.update {
+                        it.copy(backupProgress = null, statusMessage = err.localizedMessage ?: "Drive folder setup failed")
+                    }
+                }
+                return@launch
+            }
+            driveFolderIdCache[event.eventCode] = folder.folderId to folder.webViewLink
+
+            var uploaded = 0
+            var failed = 0
+            for ((idx, item) in items.withIndex()) {
+                _driveCloudState.update {
+                    it.copy(
+                        backupProgress = ExportProgress(
+                            idx,
+                            items.size,
+                            "Backing up #${item.shotNumber} (${idx + 1}/${items.size})…"
+                        )
+                    )
+                }
+                val bytes = resolveFullBytesForItem(item)
+                if (bytes == null || bytes.isEmpty()) {
+                    failed++
+                    continue
+                }
+                val fileName = "SnapRoll_${event.eventCode}_shot${item.shotNumber}_${item.photoId.takeLast(6)}.jpg"
+                val upRes = GoogleDriveService.uploadPhoto(token, bytes, fileName, folder.folderId)
+                if (upRes.isSuccess) {
+                    uploaded++
+                } else {
+                    failed++
+                    val err = upRes.exceptionOrNull()
+                    if (err is DriveApiException && err.statusCode == 401) {
+                        driveAccessToken = null
+                        _driveCloudState.update {
+                            it.copy(isConnected = false, backupProgress = null, statusMessage = err.message)
+                        }
+                        return@launch
+                    }
+                }
+            }
+
+            _driveCloudState.update {
+                it.copy(
+                    backupProgress = null,
+                    lastFolderUrl = folder.webViewLink,
+                    statusMessage = if (failed == 0) {
+                        "Saved $uploaded photos permanently to Google Drive!"
+                    } else {
+                        "Saved $uploaded photos to Drive ($failed skipped)"
+                    }
+                )
+            }
+            _snackbarMessage.value = "Backed up $uploaded photos to Google Drive"
+            loadDriveImages()
+        }
+    }
+
+    fun loadDriveImages() {
+        val token = driveAccessToken ?: return
+        viewModelScope.launch {
+            _driveCloudState.update { it.copy(isLoadingImages = true) }
+            val res = GoogleDriveService.listDriveImages(token, limit = 40)
+            res.fold(
+                onSuccess = { list ->
+                    _driveCloudState.update {
+                        it.copy(driveImages = list, isLoadingImages = false)
+                    }
+                },
+                onFailure = { err ->
+                    val expired = err is DriveApiException && err.statusCode == 401
+                    if (expired) driveAccessToken = null
+                    _driveCloudState.update {
+                        it.copy(
+                            isConnected = if (expired) false else it.isConnected,
+                            isLoadingImages = false,
+                            statusMessage = err.localizedMessage ?: "Could not load Google Drive photos"
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun importDrivePhotoToEvent(file: DriveImageItem) {
+        val token = driveAccessToken ?: run {
+            _driveCloudState.update { it.copy(statusMessage = "Connect Google Drive first") }
+            return
+        }
+        val event = _activeEvent.value ?: run {
+            _driveCloudState.update { it.copy(statusMessage = "Open an event roll first") }
+            return
+        }
+        val roll = _guestRoll.value
+        val maxShots = (roll?.maxShots ?: event.maxShotsPerGuest).toInt().coerceIn(1, 100)
+        val nextShotNum = (effectiveShotsTaken.value + 1).coerceAtMost(maxShots)
+        val guestName = roll?.nickname?.ifBlank { currentUserDisplayName } ?: currentUserDisplayName.ifBlank { "Guest" }
+        val photoId = SnapRollRepository.generateSortablePhotoId()
+
+        viewModelScope.launch {
+            _driveCloudState.update { it.copy(importingFileId = file.id, statusMessage = "Downloading ${file.name} from Drive…") }
+            val dlRes = GoogleDriveService.downloadDriveImage(token, file.id)
+            val bytes = dlRes.getOrElse { err ->
+                val expired = err is DriveApiException && err.statusCode == 401
+                if (expired) driveAccessToken = null
+                _driveCloudState.update {
+                    it.copy(
+                        isConnected = if (expired) false else it.isConnected,
+                        importingFileId = null,
+                        statusMessage = err.localizedMessage ?: "Failed to download from Google Drive"
+                    )
+                }
+                return@launch
+            }
+
+            try {
+                val tempFile = withContext(Dispatchers.IO) {
+                    File(appContext.cacheDir, "drive_import_${System.currentTimeMillis()}.jpg").apply {
+                        writeBytes(bytes)
+                    }
+                }
+                val processed = FilmProcessor.processCapturedImage(
+                    context = appContext,
+                    rawFile = tempFile,
+                    photoId = photoId,
+                    preset = FilmPreset.NO_FILTER,
+                    includeDateStamp = false,
+                    mirrorHorizontally = false
+                )
+                val entity = PendingShotEntity(
+                    photoId = photoId,
+                    eventCode = event.eventCode,
+                    guestUid = currentUserId,
+                    hostUid = event.hostUid,
+                    guestName = guestName.take(30),
+                    preset = FilmPreset.NO_FILTER.name,
+                    dateStampText = processed.dateStampText,
+                    shotNumber = nextShotNum,
+                    aspectRatio = processed.aspectRatio,
+                    width = processed.width,
+                    height = processed.height,
+                    thumbLocalPath = processed.thumbLocalPath,
+                    fullLocalPath = processed.fullLocalPath,
+                    status = ShotUploadStatus.PENDING,
+                    createdAtMs = System.currentTimeMillis()
+                )
+                uploadQueueManager.enqueueAndSync(entity)
+                _driveCloudState.update {
+                    it.copy(
+                        importingFileId = null,
+                        statusMessage = "Uploaded \"${file.name}\" to the shared web event roll!"
+                    )
+                }
+                _snackbarMessage.value = "Uploaded Drive photo to web gallery!"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _driveCloudState.update {
+                    it.copy(
+                        importingFileId = null,
+                        statusMessage = e.localizedMessage ?: "Could not import Drive photo"
+                    )
+                }
+            }
+        }
+    }
+
     // --- Shared Event Gallery (Real-Time Firestore Stream) ---
     fun setGalleryFilter(filter: GalleryFilter) {
         if (_galleryState.value.filter == filter) return
@@ -1465,6 +1751,7 @@ class SnapRollViewModel(
         const val KEY_CAM_SOUND = "pref_cam_sound"
         const val KEY_SAVED_NICKNAME = "pref_saved_nickname"
         const val KEY_LAST_EVENT_CODE = "pref_last_event_code"
+        const val KEY_DRIVE_AUTO_BACKUP = "pref_drive_auto_backup"
         const val DEFAULT_PUBLIC_WEB_URL = "https://snaproll-five.vercel.app"
         const val MAX_PIN_ATTEMPTS = 5
         const val PIN_LOCKOUT_MS = 30_000L

@@ -33,7 +33,8 @@ class UploadQueueManager(
     private val dao: PendingShotDao,
     private val repository: SnapRollRepository,
     private val userId: String,
-    private val scope: CoroutineScope
+    private val scope: CoroutineScope,
+    private val onShotUploaded: (suspend (PendingShotEntity, ByteArray) -> Unit)? = null
 ) {
     private val syncMutex = Mutex()
     private var loopJob: Job? = null
@@ -49,6 +50,7 @@ class UploadQueueManager(
         registerConnectivityMonitor()
         loopJob?.cancel()
         loopJob = scope.launch(Dispatchers.IO) {
+            runCatching { dao.resetStuckUploading(userId) }
             while (isActive) {
                 if (_isOnline.value) {
                     processDueUploads()
@@ -66,8 +68,21 @@ class UploadQueueManager(
 
     fun triggerImmediateSync() {
         scope.launch(Dispatchers.IO) {
-            dao.resetFailedForRetry(userId)
+            if (!syncMutex.isLocked) {
+                dao.resetFailedForRetry(userId)
+            }
             processDueUploads()
+        }
+    }
+
+    fun discardShot(photoId: String) {
+        scope.launch(Dispatchers.IO) {
+            val shot = dao.getByPhotoId(photoId)
+            if (shot != null) {
+                runCatching { File(shot.thumbLocalPath).delete() }
+                runCatching { File(shot.fullLocalPath).delete() }
+            }
+            dao.deleteByPhotoId(photoId)
         }
     }
 
@@ -122,8 +137,10 @@ class UploadQueueManager(
             return
         }
 
-        val thumbB64 = Base64.encodeToString(thumbFile.readBytes(), Base64.NO_WRAP)
-        val fullB64 = Base64.encodeToString(fullFile.readBytes(), Base64.NO_WRAP)
+        val thumbBytes = thumbFile.readBytes()
+        val fullBytes = fullFile.readBytes()
+        val thumbB64 = Base64.encodeToString(thumbBytes, Base64.NO_WRAP)
+        val fullB64 = Base64.encodeToString(fullBytes, Base64.NO_WRAP)
 
         val result = repository.uploadProcessedShot(
             photoId = shot.photoId,
@@ -148,7 +165,14 @@ class UploadQueueManager(
                 nextRetryAtMs = 0L,
                 lastError = null
             )
+            if (onShotUploaded != null) {
+                scope.launch(Dispatchers.IO) {
+                    runCatching { onShotUploaded.invoke(shot, fullBytes) }
+                }
+            }
         } else {
+            val errMsg = result.exceptionOrNull()?.localizedMessage ?: "Network retry scheduled"
+            val isTerminal = errMsg.contains("EVENT_DELETED", ignoreCase = true)
             val nextRetryCount = shot.retryCount + 1
             // Exponential backoff: 2s, 4s, 8s, 16s, 32s (capped at 60s)
             val backoffMs = min(60_000L, (2_000.0 * 2.0.pow((nextRetryCount - 1).coerceAtMost(5))).toLong())
@@ -156,8 +180,8 @@ class UploadQueueManager(
                 photoId = shot.photoId,
                 status = ShotUploadStatus.FAILED,
                 retryCount = nextRetryCount,
-                nextRetryAtMs = System.currentTimeMillis() + backoffMs,
-                lastError = result.exceptionOrNull()?.localizedMessage ?: "Network retry scheduled"
+                nextRetryAtMs = if (isTerminal) Long.MAX_VALUE else System.currentTimeMillis() + backoffMs,
+                lastError = if (isTerminal) "Event roll was deleted" else errMsg
             )
         }
     }

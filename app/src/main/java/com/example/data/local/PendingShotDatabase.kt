@@ -70,11 +70,17 @@ interface PendingShotDao {
         lastError: String?
     )
 
-    @Query("UPDATE pending_shots SET status = 'PENDING', nextRetryAtMs = 0 WHERE guestUid = :guestUid AND status = 'FAILED'")
+    @Query("UPDATE pending_shots SET status = 'PENDING', nextRetryAtMs = 0 WHERE guestUid = :guestUid AND status IN ('FAILED', 'UPLOADING')")
     suspend fun resetFailedForRetry(guestUid: String)
+
+    @Query("UPDATE pending_shots SET status = 'PENDING', nextRetryAtMs = 0 WHERE guestUid = :guestUid AND status = 'UPLOADING'")
+    suspend fun resetStuckUploading(guestUid: String)
 
     @Query("SELECT * FROM pending_shots WHERE eventCode = :eventCode AND guestUid = :guestUid")
     suspend fun getEventShotsOnce(eventCode: String, guestUid: String): List<PendingShotEntity>
+
+    @Query("DELETE FROM pending_shots WHERE photoId = :photoId")
+    suspend fun deleteByPhotoId(photoId: String)
 
     @Query("DELETE FROM pending_shots WHERE eventCode = :eventCode AND guestUid = :guestUid")
     suspend fun deleteByEventCode(eventCode: String, guestUid: String)

@@ -678,6 +678,54 @@ test("Single atomic WriteBatch creates event + host guest + joinedEvent in one r
   await assertFails(forgedBatch.commit());
 });
 
+test("Host can delete event roll even when photoPayload doc is missing, while non-host delete is blocked", async () => {
+  await seedEventAndGuest();
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    // Seed a photo WITHOUT a matching photoPayloads doc to mirror partial upload / cleanup edge case
+    await ctx
+      .firestore()
+      .collection("events")
+      .doc(EVENT_CODE)
+      .collection("photos")
+      .doc(PHOTO_ID)
+      .set(makePhotoPayload(GUEST_UID));
+    await ctx
+      .firestore()
+      .collection("users")
+      .doc(HOST_UID)
+      .collection("joinedEvents")
+      .doc(EVENT_CODE)
+      .set({
+        eventCode: EVENT_CODE,
+        title: "Midnight Rooftop Roll",
+        nickname: "Alice",
+        role: "HOST",
+        createdAt: pastDate(4000),
+        updatedAt: pastDate(4000),
+      });
+  });
+
+  const guestDb = testEnv.authenticatedContext(GUEST_UID).firestore();
+  const hostDb = testEnv.authenticatedContext(HOST_UID).firestore();
+
+  // Guest cannot delete an existing event owned by host
+  await assertFails(guestDb.collection("events").doc(EVENT_CODE).delete());
+
+  // Host batch-deletes photo + missing photoPayload doc cleanly
+  const eventRef = hostDb.collection("events").doc(EVENT_CODE);
+  const delBatch = hostDb.batch();
+  delBatch.delete(eventRef.collection("photos").doc(PHOTO_ID));
+  delBatch.delete(eventRef.collection("photoPayloads").doc(PHOTO_ID));
+  await assertSucceeds(delBatch.commit());
+
+  // Host deletes event doc and own joinedEvents doc cleanly
+  await assertSucceeds(eventRef.delete());
+  await assertSucceeds(
+    hostDb.collection("users").doc(HOST_UID).collection("joinedEvents").doc(EVENT_CODE).delete()
+  );
+});
+
+
 
 
 

@@ -20,6 +20,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -42,6 +43,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.AddToDrive
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CalendarToday
 import androidx.compose.material.icons.filled.CameraAlt
@@ -49,6 +51,7 @@ import androidx.compose.material.icons.filled.Cameraswitch
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.FlashOff
 import androidx.compose.material.icons.filled.FlashOn
 import androidx.compose.material.icons.filled.Image
@@ -62,6 +65,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
@@ -78,6 +82,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -137,6 +142,8 @@ fun CameraViewfinderScreen(
     onRawFileCaptured: (File) -> Unit,
     onCaptureFailed: (String) -> Unit,
     onRetryQueue: () -> Unit,
+    onDiscardQueuedShot: (String) -> Unit,
+    onOpenDriveCloud: () -> Unit,
     onOpenQrPass: () -> Unit,
     onOpenAppearance: () -> Unit,
     onOpenGeminiStudio: () -> Unit,
@@ -167,6 +174,7 @@ fun CameraViewfinderScreen(
     var imageCapture by remember { mutableStateOf<ImageCapture?>(null) }
     var showScreenFlashOverlay by remember { mutableStateOf(false) }
     var showShutterBlink by remember { mutableStateOf(false) }
+    var showFlipFeedback by remember { mutableStateOf(false) }
     var showQueueSheet by remember { mutableStateOf(false) }
     var showCenterTools by remember { mutableStateOf(false) }
     var cameraBindError by remember { mutableStateOf<String?>(null) }
@@ -305,7 +313,7 @@ fun CameraViewfinderScreen(
                 )
             }
 
-            // Subtle Rangefinder Corner Gradient
+            // Subtle Rangefinder Corner Gradient + Double-Tap to Flip Camera Gesture
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -319,7 +327,45 @@ fun CameraViewfinderScreen(
                             )
                         )
                     )
+                    .pointerInput(hasCameraPermission) {
+                        detectTapGestures(
+                            onDoubleTap = {
+                                if (!controls.isCapturing) {
+                                    ShutterFeedback.triggerHapticShutter(context)
+                                    onFlipCamera()
+                                    scope.launch {
+                                        showFlipFeedback = true
+                                        delay(550L)
+                                        showFlipFeedback = false
+                                    }
+                                }
+                            }
+                        )
+                    }
+                    .testTag("camera_viewfinder_gesture_layer")
             )
+
+            // Brief centered glass flip indicator on double-tap
+            AnimatedVisibility(
+                visible = showFlipFeedback,
+                enter = fadeIn(tween(120)),
+                exit = fadeOut(tween(240)),
+                modifier = Modifier.align(Alignment.Center)
+            ) {
+                LiquidGlassSurface(
+                    shape = CircleShape,
+                    deepTint = true,
+                    rubyAccentBorder = true,
+                    contentPadding = PaddingValues(18.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Cameraswitch,
+                        contentDescription = strings.flipLensAction,
+                        tint = PureFrost,
+                        modifier = Modifier.size(34.dp)
+                    )
+                }
+            }
 
             if (controls.dateStampEnabled) {
                 Text(
@@ -700,6 +746,29 @@ fun CameraViewfinderScreen(
                             }
                         }
 
+                        // Google Drive Permanent Cloud Tag
+                        LiquidGlassPill(
+                            onClick = {
+                                showCenterTools = false
+                                onOpenDriveCloud()
+                            },
+                            modifier = Modifier.testTag("camera_drive_cloud_pill"),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.AddToDrive,
+                                    contentDescription = strings.driveCloudTag,
+                                    tint = EmeraldSync,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Text(text = strings.driveCloudTag, style = MaterialTheme.typography.labelSmall, color = PureFrost)
+                            }
+                        }
+
                         // Gemini AI Shot Coach Tag
                         LiquidGlassPill(
                             onClick = {
@@ -937,7 +1006,7 @@ fun CameraViewfinderScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column {
+                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                                 val shotPreset = FilmPreset.fromRaw(shot.preset)
                                 val shotPresetName = if (shotPreset == FilmPreset.NO_FILTER) strings.noFilterLabel else shotPreset.displayName
                                 Text(
@@ -951,11 +1020,29 @@ fun CameraViewfinderScreen(
                                     color = if (shot.status == ShotUploadStatus.FAILED) CrimsonError else SilverMist
                                 )
                             }
-                            Text(
-                                text = shot.status,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (shot.status == ShotUploadStatus.FAILED) CrimsonError else QuartzAmber
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = shot.status,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (shot.status == ShotUploadStatus.FAILED) CrimsonError else QuartzAmber
+                                )
+                                IconButton(
+                                    onClick = { onDiscardQueuedShot(shot.photoId) },
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .testTag("discard_queued_shot_${shot.photoId}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.DeleteOutline,
+                                        contentDescription = "Remove queued shot",
+                                        tint = CrimsonError,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
                         }
                     }
                 }

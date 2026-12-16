@@ -199,7 +199,22 @@ data class AppStrings(
     val filterHostedRolls: (Int) -> String,
     val filterJoinedRolls: (Int) -> String,
     val searchRollsPlaceholder: String,
-    val noMatchingRolls: String
+    val noMatchingRolls: String,
+    // Google Drive Permanent Cloud & Double-Tap Flip
+    val driveCloudTag: String,
+    val driveCloudTitle: String,
+    val driveCloudSubtitle: String,
+    val driveConnectedBadge: String,
+    val driveConnectAction: String,
+    val driveAutoBackupLabel: String,
+    val driveAutoBackupHint: String,
+    val driveBackupRollAction: String,
+    val driveOpenFolderAction: String,
+    val driveUploadToWebTitle: String,
+    val driveUploadToWebHint: String,
+    val driveEmptyPhotosHint: String,
+    val driveUploadSingleAction: String,
+    val doubleTapFlipHint: String
 )
 
 val EnglishStrings = AppStrings(
@@ -381,7 +396,21 @@ val EnglishStrings = AppStrings(
     filterHostedRolls = { n -> "Hosted ($n)" },
     filterJoinedRolls = { n -> "Joined ($n)" },
     searchRollsPlaceholder = "Search by title or event code…",
-    noMatchingRolls = "No event rolls match your filter or search."
+    noMatchingRolls = "No event rolls match your filter or search.",
+    driveCloudTag = "Drive Cloud",
+    driveCloudTitle = "Google Drive Cloud",
+    driveCloudSubtitle = "Permanently back up full-res event rolls to Google Drive and upload saved Drive photos straight to the shared web gallery.",
+    driveConnectedBadge = "Connected",
+    driveConnectAction = "Connect Google Drive",
+    driveAutoBackupLabel = "Auto-backup new shots",
+    driveAutoBackupHint = "Save every synced frame to Drive / SnapRoll",
+    driveBackupRollAction = "Save Roll to Drive",
+    driveOpenFolderAction = "Open Drive Folder",
+    driveUploadToWebTitle = "Upload from Drive to Web",
+    driveUploadToWebHint = "Import photos stored in your SnapRoll Drive cloud directly into this shared event roll.",
+    driveEmptyPhotosHint = "No SnapRoll photos found in Drive yet. Back up a roll first to reuse frames across events.",
+    driveUploadSingleAction = "To Web",
+    doubleTapFlipHint = "Double-tap to flip"
 )
 
 val VietnameseStrings = AppStrings(
@@ -563,7 +592,21 @@ val VietnameseStrings = AppStrings(
     filterHostedRolls = { n -> "Tự tạo ($n)" },
     filterJoinedRolls = { n -> "Đã tham gia ($n)" },
     searchRollsPlaceholder = "Tìm theo tên sự kiện hoặc mã…",
-    noMatchingRolls = "Không tìm thấy cuộn phim nào khớp bộ lọc."
+    noMatchingRolls = "Không tìm thấy cuộn phim nào khớp bộ lọc.",
+    driveCloudTag = "Drive Cloud",
+    driveCloudTitle = "Đám mây Google Drive",
+    driveCloudSubtitle = "Sao lưu vĩnh viễn ảnh sự kiện nét cao lên Google Drive và tải ảnh từ Drive trực tiếp lên thư viện web chung.",
+    driveConnectedBadge = "Đã kết nối",
+    driveConnectAction = "Kết nối Google Drive",
+    driveAutoBackupLabel = "Tự động sao lưu ảnh mới",
+    driveAutoBackupHint = "Lưu mọi ảnh đã đồng bộ vào Drive / SnapRoll",
+    driveBackupRollAction = "Lưu cuộn lên Drive",
+    driveOpenFolderAction = "Mở thư mục Drive",
+    driveUploadToWebTitle = "Tải ảnh từ Drive lên Web",
+    driveUploadToWebHint = "Đưa ảnh đã lưu trên Google Drive SnapRoll trực tiếp vào cuộn phim chung của sự kiện.",
+    driveEmptyPhotosHint = "Chưa có ảnh SnapRoll nào trên Drive. Hãy sao lưu cuộn phim trước để dùng lại ảnh.",
+    driveUploadSingleAction = "Lên Web",
+    doubleTapFlipHint = "Chạm đúp đổi cam"
 )
 
 fun stringsFor(language: AppLanguage): AppStrings = when (language) {

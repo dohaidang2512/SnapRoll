@@ -41,6 +41,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.AddToDrive
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CameraAlt
@@ -147,6 +148,7 @@ fun SharedGalleryScreen(
     onDownloadSelectedToGallery: () -> Unit,
     onExportSelectedToZip: (Uri) -> Unit,
     onOpenQrPass: () -> Unit,
+    onOpenDriveCloud: () -> Unit,
     onOpenHostConsole: () -> Unit,
     onOpenAppearance: () -> Unit,
     onOpenGeminiStudio: () -> Unit,
@@ -711,6 +713,29 @@ fun SharedGalleryScreen(
                                 ) {
                                     Icon(Icons.Filled.QrCode2, contentDescription = stringResource(R.string.cd_event_qr), tint = PureFrost, modifier = Modifier.size(15.dp))
                                     Text(text = event?.eventCode ?: "QR", style = MaterialTheme.typography.labelSmall, color = PureFrost)
+                                }
+                            }
+
+                            // Google Drive Permanent Cloud Tag
+                            LiquidGlassPill(
+                                onClick = {
+                                    showCenterTools = false
+                                    onOpenDriveCloud()
+                                },
+                                modifier = Modifier.testTag("gallery_drive_cloud_button"),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.AddToDrive,
+                                        contentDescription = strings.driveCloudTag,
+                                        tint = Color(0xFF34D399),
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Text(text = strings.driveCloudTag, style = MaterialTheme.typography.labelSmall, color = PureFrost)
                                 }
                             }
 

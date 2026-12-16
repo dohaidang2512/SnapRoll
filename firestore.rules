@@ -169,7 +169,9 @@ service cloud.firestore {
                           isGuestOfEvent(eventCode))
                        );
 
-      allow delete: if isSignedIn() && isValidEventCode(eventCode) && existing().hostUid == request.auth.uid;
+      allow delete: if isSignedIn() &&
+                       isValidEventCode(eventCode) &&
+                       (resource == null || existing().hostUid == request.auth.uid);
 
       // --- 2. Event Guests Subcollection ---
       match /guests/{guestUid} {
@@ -287,7 +289,7 @@ service cloud.firestore {
         allow delete: if isSignedIn() &&
                          isValidEventCode(eventCode) &&
                          isValidId(photoId) &&
-                         (existing().guestUid == request.auth.uid || existing().hostUid == request.auth.uid);
+                         (resource == null || existing().guestUid == request.auth.uid || existing().hostUid == request.auth.uid);
 
         // --- 4. Photo Likes Subcollection ---
         match /likes/{guestUid} {
@@ -354,7 +356,7 @@ service cloud.firestore {
         allow delete: if isSignedIn() &&
                          isValidEventCode(eventCode) &&
                          isValidId(photoId) &&
-                         (existing().guestUid == request.auth.uid || existing().hostUid == request.auth.uid);
+                         (resource == null || existing().guestUid == request.auth.uid || existing().hostUid == request.auth.uid);
       }
     }
 
