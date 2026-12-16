@@ -546,37 +546,40 @@ class SnapRollViewModel(
         lastHubMutationMs = now
         viewModelScope.launch {
             _hubBusy.value = true
-            val encodedCover = if (coverUri != null) {
-                FilmProcessor.encodeCoverPhotoBase64(appContext, coverUri).orEmpty()
-            } else ""
-            val revealAtMs = if (revealMode == RevealMode.SCHEDULED) {
-                System.currentTimeMillis() + revealDelayHours.coerceAtLeast(1) * 3_600_000L
-            } else 0L
-            val result = repository.createEvent(
-                title = title,
-                hostNickname = hostNickname,
-                maxShotsPerGuest = maxShots,
-                revealMode = revealMode,
-                revealAtEpochMs = revealAtMs,
-                hostPin = hostPin,
-                coverBase64 = encodedCover
-            )
-            _hubBusy.value = false
-            result.fold(
-                onSuccess = { event ->
-                    val cleanNick = hostNickname.trim().take(30)
-                    if (cleanNick.isNotBlank()) {
-                        _savedNickname.value = cleanNick
-                        saveLocalString(KEY_SAVED_NICKNAME, cleanNick)
+            try {
+                val encodedCover = if (coverUri != null) {
+                    FilmProcessor.encodeCoverPhotoBase64(appContext, coverUri).orEmpty()
+                } else ""
+                val revealAtMs = if (revealMode == RevealMode.SCHEDULED) {
+                    System.currentTimeMillis() + revealDelayHours.coerceAtLeast(1) * 3_600_000L
+                } else 0L
+                val result = repository.createEvent(
+                    title = title,
+                    hostNickname = hostNickname,
+                    maxShotsPerGuest = maxShots,
+                    revealMode = revealMode,
+                    revealAtEpochMs = revealAtMs,
+                    hostPin = hostPin,
+                    coverBase64 = encodedCover
+                )
+                result.fold(
+                    onSuccess = { event ->
+                        val cleanNick = hostNickname.trim().take(30)
+                        if (cleanNick.isNotBlank()) {
+                            _savedNickname.value = cleanNick
+                            saveLocalString(KEY_SAVED_NICKNAME, cleanNick)
+                        }
+                        enterEvent(event.eventCode, initialEvent = event, skipMembershipCheck = true)
+                        _snackbarMessage.value = "Event ${event.eventCode} ready — share your pass!"
+                        onCreated()
+                    },
+                    onFailure = { err ->
+                        _snackbarMessage.value = err.localizedMessage ?: "Failed to create event"
                     }
-                    enterEvent(event.eventCode)
-                    _snackbarMessage.value = "Event ${event.eventCode} ready — share your pass!"
-                    onCreated()
-                },
-                onFailure = { err ->
-                    _snackbarMessage.value = err.localizedMessage ?: "Failed to create event"
-                }
-            )
+                )
+            } finally {
+                _hubBusy.value = false
+            }
         }
     }
 
@@ -610,22 +613,25 @@ class SnapRollViewModel(
         lastHubMutationMs = now
         viewModelScope.launch {
             _hubBusy.value = true
-            val result = repository.joinEvent(eventCodeRaw, nicknameRaw)
-            _hubBusy.value = false
-            result.fold(
-                onSuccess = { event ->
-                    val cleanNick = nicknameRaw.trim().take(30)
-                    if (cleanNick.isNotBlank()) {
-                        _savedNickname.value = cleanNick
-                        saveLocalString(KEY_SAVED_NICKNAME, cleanNick)
+            try {
+                val result = repository.joinEvent(eventCodeRaw, nicknameRaw)
+                result.fold(
+                    onSuccess = { event ->
+                        val cleanNick = nicknameRaw.trim().take(30)
+                        if (cleanNick.isNotBlank()) {
+                            _savedNickname.value = cleanNick
+                            saveLocalString(KEY_SAVED_NICKNAME, cleanNick)
+                        }
+                        enterEvent(event.eventCode, initialEvent = event, skipMembershipCheck = true)
+                        onJoined()
+                    },
+                    onFailure = { err ->
+                        _snackbarMessage.value = err.localizedMessage ?: "Could not join event"
                     }
-                    enterEvent(event.eventCode)
-                    onJoined()
-                },
-                onFailure = { err ->
-                    _snackbarMessage.value = err.localizedMessage ?: "Could not join event"
-                }
-            )
+                )
+            } finally {
+                _hubBusy.value = false
+            }
         }
     }
 
@@ -634,39 +640,49 @@ class SnapRollViewModel(
         if (code.isBlank()) return
         viewModelScope.launch {
             _hubBusy.value = true
-            val result = repository.deleteEventRoll(code, deleteForEveryone = isHost)
-            if (result.isSuccess) {
-                withContext(Dispatchers.IO) {
-                    val localShots = pendingShotDao.getEventShotsOnce(code, currentUserId)
-                    localShots.forEach { shot ->
-                        runCatching { File(shot.thumbLocalPath).delete() }
-                        runCatching { File(shot.fullLocalPath).delete() }
+            try {
+                val result = repository.deleteEventRoll(code, deleteForEveryone = isHost)
+                if (result.isSuccess) {
+                    withContext(Dispatchers.IO) {
+                        val localShots = pendingShotDao.getEventShotsOnce(code, currentUserId)
+                        localShots.forEach { shot ->
+                            runCatching { File(shot.thumbLocalPath).delete() }
+                            runCatching { File(shot.fullLocalPath).delete() }
+                        }
+                        pendingShotDao.deleteByEventCode(code, currentUserId)
                     }
-                    pendingShotDao.deleteByEventCode(code, currentUserId)
-                }
-                if (cachedLastEventCode == code) {
-                    cachedLastEventCode = ""
-                    saveLocalString(KEY_LAST_EVENT_CODE, "")
-                    scheduleCloudPreferenceSync()
-                }
-                if (_activeEventCode.value == code) {
-                    exitEvent()
-                }
-                _snackbarMessage.value = if (isHost) {
-                    "Deleted event roll $code"
+                    if (cachedLastEventCode == code) {
+                        cachedLastEventCode = ""
+                        saveLocalString(KEY_LAST_EVENT_CODE, "")
+                        scheduleCloudPreferenceSync()
+                    }
+                    if (_activeEventCode.value == code) {
+                        exitEvent()
+                    }
+                    _snackbarMessage.value = if (isHost) {
+                        "Deleted event roll $code"
+                    } else {
+                        "Removed event roll $code"
+                    }
                 } else {
-                    "Removed event roll $code"
+                    _snackbarMessage.value = result.exceptionOrNull()?.localizedMessage ?: "Could not delete event roll"
                 }
-            } else {
-                _snackbarMessage.value = result.exceptionOrNull()?.localizedMessage ?: "Could not delete event roll"
+            } finally {
+                _hubBusy.value = false
             }
-            _hubBusy.value = false
         }
     }
 
-    fun enterEvent(eventCode: String) {
+    fun enterEvent(
+        eventCode: String,
+        initialEvent: EventDoc? = null,
+        skipMembershipCheck: Boolean = false
+    ) {
         val code = SnapRollRepository.normalizeEventCode(eventCode)
         _activeEventCode.value = code
+        if (initialEvent != null) {
+            _activeEvent.value = initialEvent
+        }
         cachedLastEventCode = code
         saveLocalString(KEY_LAST_EVENT_CODE, code)
         scheduleCloudPreferenceSync()
@@ -678,6 +694,11 @@ class SnapRollViewModel(
         _showEventCoverIntro.value = false
         shownCoverIntroForEventCode = null
         lastGalleryCursor = null
+
+        if (initialEvent != null && initialEvent.coverBase64.isNotBlank()) {
+            shownCoverIntroForEventCode = code
+            _showEventCoverIntro.value = true
+        }
 
         eventObserverJob?.cancel()
         eventObserverJob = viewModelScope.launch {
@@ -720,8 +741,10 @@ class SnapRollViewModel(
         }
 
         galleryLimitCount = 30L
-        viewModelScope.launch {
-            repository.ensureGuestMembership(code, _savedNickname.value)
+        if (!skipMembershipCheck) {
+            viewModelScope.launch {
+                repository.ensureGuestMembership(code, _savedNickname.value)
+            }
         }
 
         guestWebServer.start()

@@ -1420,7 +1420,15 @@
         noMatchingRolls: "No event rolls match your filter or search.",
         showMoreRolls: (rem) => `Show More Rolls (${rem} remaining)`,
         pinLocked: (sec) => `Too many failed PIN attempts. Try again in ${sec}s.`,
-        pinAttemptsLeft: (left) => `Incorrect Host PIN (${left} attempts left)`
+        pinAttemptsLeft: (left) => `Incorrect Host PIN (${left} attempts left)`,
+        creatingEvent: "Creating Event…",
+        loadingRoll: "Loading Roll…",
+        requestTimeout: "Request timed out. Check your connection and try again.",
+        networkUnavailable: "Cannot reach SnapRoll Cloud right now. Check your internet connection.",
+        enterEventName: "Enter an event name",
+        enterValidCode: "Enter a 4–12 character event code",
+        enterNickname: "Enter your display nickname",
+        eventReadyToast: (c) => `Event ${c} ready!`
       },
       vi: {
         authHeadline: "Chụp trọn đêm tiệc.\nRửa ảnh cùng nhau.",
@@ -1576,7 +1584,15 @@
         noMatchingRolls: "Không tìm thấy cuộn phim nào khớp bộ lọc.",
         showMoreRolls: (rem) => `Xem thêm cuộn phim (còn ${rem})`,
         pinLocked: (sec) => `Nhập sai PIN quá nhiều lần. Thử lại sau ${sec} giây.`,
-        pinAttemptsLeft: (left) => `Mã PIN không đúng (còn ${left} lần thử)`
+        pinAttemptsLeft: (left) => `Mã PIN không đúng (còn ${left} lần thử)`,
+        creatingEvent: "Đang tạo sự kiện…",
+        loadingRoll: "Đang lắp cuộn phim…",
+        requestTimeout: "Kết nối quá thời gian chờ. Vui lòng kiểm tra mạng và thử lại.",
+        networkUnavailable: "Không thể kết nối máy chủ SnapRoll lúc này. Hãy kiểm tra mạng.",
+        enterEventName: "Vui lòng nhập tên sự kiện",
+        enterValidCode: "Nhập mã sự kiện từ 4–12 ký tự",
+        enterNickname: "Vui lòng nhập tên hiển thị của bạn",
+        eventReadyToast: (c) => `Sự kiện ${c} đã sẵn sàng!`
       }
     };
 
@@ -1853,10 +1869,86 @@
       }
     }
 
-    async function sha256Hex(str) {
+    function sha256FallbackHex(str) {
       const bytes = new TextEncoder().encode(str);
-      const hash = await crypto.subtle.digest("SHA-256", bytes);
-      return Array.from(new Uint8Array(hash)).map((b) => b.toString(16).padStart(2, "0")).join("");
+      const K = [
+        0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+        0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+        0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+        0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+        0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
+        0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+        0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
+        0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2
+      ];
+      let h0=0x6a09e667,h1=0xbb67ae85,h2=0x3c6ef372,h3=0xa54ff53a,h4=0x510e527f,h5=0x9b05688c,h6=0x1f83d9ab,h7=0x5be0cd19;
+      const bitLen = bytes.length * 8;
+      const paddedLen = Math.ceil((bytes.length + 9) / 64) * 64;
+      const buf = new Uint8Array(paddedLen);
+      buf.set(bytes);
+      buf[bytes.length] = 0x80;
+      const dv = new DataView(buf.buffer);
+      dv.setUint32(paddedLen - 8, Math.floor(bitLen / 0x100000000), false);
+      dv.setUint32(paddedLen - 4, bitLen >>> 0, false);
+      const w = new Uint32Array(64);
+      const ror = (x, n) => (x >>> n) | (x << (32 - n));
+      for (let off = 0; off < paddedLen; off += 64) {
+        for (let i = 0; i < 16; i++) w[i] = dv.getUint32(off + i * 4, false);
+        for (let i = 16; i < 64; i++) {
+          const s0 = ror(w[i-15], 7) ^ ror(w[i-15], 18) ^ (w[i-15] >>> 3);
+          const s1 = ror(w[i-2], 17) ^ ror(w[i-2], 19) ^ (w[i-2] >>> 10);
+          w[i] = (w[i-16] + s0 + w[i-7] + s1) >>> 0;
+        }
+        let a=h0,b=h1,c=h2,d=h3,e=h4,f=h5,g=h6,h=h7;
+        for (let i = 0; i < 64; i++) {
+          const S1 = ror(e, 6) ^ ror(e, 11) ^ ror(e, 25);
+          const ch = (e & f) ^ (~e & g);
+          const t1 = (h + S1 + ch + K[i] + w[i]) >>> 0;
+          const S0 = ror(a, 2) ^ ror(a, 13) ^ ror(a, 22);
+          const maj = (a & b) ^ (a & c) ^ (b & c);
+          const t2 = (S0 + maj) >>> 0;
+          h=g; g=f; f=e; e=(d + t1) >>> 0; d=c; c=b; b=a; a=(t1 + t2) >>> 0;
+        }
+        h0=(h0+a)>>>0; h1=(h1+b)>>>0; h2=(h2+c)>>>0; h3=(h3+d)>>>0;
+        h4=(h4+e)>>>0; h5=(h5+f)>>>0; h6=(h6+g)>>>0; h7=(h7+h)>>>0;
+      }
+      return [h0,h1,h2,h3,h4,h5,h6,h7].map((x) => x.toString(16).padStart(8, "0")).join("");
+    }
+
+    async function sha256Hex(str) {
+      if (window.crypto && window.crypto.subtle && typeof window.crypto.subtle.digest === "function") {
+        try {
+          const bytes = new TextEncoder().encode(str);
+          const hash = await window.crypto.subtle.digest("SHA-256", bytes);
+          return Array.from(new Uint8Array(hash)).map((b) => b.toString(16).padStart(2, "0")).join("");
+        } catch (_) {}
+      }
+      return sha256FallbackHex(str);
+    }
+
+    function withTimeout(promise, ms, timeoutMessage) {
+      let timerId = null;
+      const timeoutPromise = new Promise((_, reject) => {
+        timerId = setTimeout(() => {
+          const err = new Error(timeoutMessage || t().requestTimeout);
+          err.code = "deadline-exceeded";
+          reject(err);
+        }, ms);
+      });
+      return Promise.race([promise, timeoutPromise]).finally(() => {
+        if (timerId !== null) clearTimeout(timerId);
+      });
+    }
+
+    function formatCloudActionError(err, fallbackMsg) {
+      const code = String(err?.code || "").toLowerCase();
+      if (!navigator.onLine || code === "unavailable" || code === "failed-precondition") {
+        return t().networkUnavailable;
+      }
+      if (code === "deadline-exceeded" || String(err?.message || "").toLowerCase().includes("timed out")) {
+        return t().requestTimeout;
+      }
+      return err?.message || fallbackMsg;
     }
 
     function currentDateStamp() {
@@ -2289,14 +2381,21 @@
           db = fsMod.initializeFirestore(
             app,
             {
-              localCache: fsMod.persistentLocalCache({
-                tabManager: fsMod.persistentMultipleTabManager()
-              })
+              experimentalAutoDetectLongPolling: true,
+              localCache: fsMod.memoryLocalCache()
             },
             FIRESTORE_DATABASE_ID
           );
         } catch (_) {
-          db = fsMod.getFirestore(app, FIRESTORE_DATABASE_ID);
+          try {
+            db = fsMod.initializeFirestore(
+              app,
+              { experimentalAutoDetectLongPolling: true },
+              FIRESTORE_DATABASE_ID
+            );
+          } catch (__) {
+            db = fsMod.getFirestore(app, FIRESTORE_DATABASE_ID);
+          }
         }
         state.fbAuth = auth;
         state.fbDb = db;
@@ -2463,54 +2562,66 @@
       const { collection, doc, onSnapshot } = state.fbMod;
 
       // 1. Real-time User Preferences sync
-      state.unsubPrefs = onSnapshot(doc(state.fbDb, "users", uid, "preferences", "settings"), (snap) => {
-        if (!snap.exists()) {
-          // First login on this account: push current preferences to cloud
-          pushPreferencesToCloud();
-          return;
-        }
-        const d = snap.data();
-        const remoteMs = d.updatedAt?.toMillis?.() || 1;
-        if (remoteMs <= state.lastCloudPrefMs) return;
-        state.lastCloudPrefMs = remoteMs;
-        updatePreferences({
-          language: d.language === "vi" ? "vi" : "en",
-          themePreset: d.themePreset || "OBSIDIAN_RUBY",
-          customHue: typeof d.customHue === "number" ? d.customHue : 348,
-          useCustomHue: Boolean(d.useCustomHue),
-          glowIntensity: typeof d.glowIntensity === "number" ? d.glowIntensity : 0.34,
-          imageVeilAlpha: typeof d.imageVeilAlpha === "number" ? d.imageVeilAlpha : 0.62,
-          customBgBase64: d.customBgBase64 || "",
-          defaultPreset: d.defaultPreset || "RUBY_NOIR",
-          defaultFlashMode: d.defaultFlashMode || "OFF",
-          dateStampEnabled: d.dateStampEnabled !== false,
-          shutterSoundEnabled: d.shutterSoundEnabled !== false,
-          defaultNickname: d.defaultNickname || state.prefs.defaultNickname,
-          lastEventCode: d.lastEventCode || ""
-        }, true);
-        if (d.defaultNickname && !$("hubNickInput").value) {
-          $("hubNickInput").value = d.defaultNickname;
-        }
-      });
+      state.unsubPrefs = onSnapshot(
+        doc(state.fbDb, "users", uid, "preferences", "settings"),
+        (snap) => {
+          if (!snap.exists()) {
+            // First login on this account: push current preferences to cloud
+            pushPreferencesToCloud();
+            return;
+          }
+          const d = snap.data();
+          const remoteMs = d.updatedAt?.toMillis?.() || 1;
+          if (remoteMs <= state.lastCloudPrefMs) return;
+          state.lastCloudPrefMs = remoteMs;
+          updatePreferences({
+            language: d.language === "vi" ? "vi" : "en",
+            themePreset: d.themePreset || "OBSIDIAN_RUBY",
+            customHue: typeof d.customHue === "number" ? d.customHue : 348,
+            useCustomHue: Boolean(d.useCustomHue),
+            glowIntensity: typeof d.glowIntensity === "number" ? d.glowIntensity : 0.34,
+            imageVeilAlpha: typeof d.imageVeilAlpha === "number" ? d.imageVeilAlpha : 0.62,
+            customBgBase64: d.customBgBase64 || "",
+            defaultPreset: d.defaultPreset || "RUBY_NOIR",
+            defaultFlashMode: d.defaultFlashMode || "OFF",
+            dateStampEnabled: d.dateStampEnabled !== false,
+            shutterSoundEnabled: d.shutterSoundEnabled !== false,
+            defaultNickname: d.defaultNickname || state.prefs.defaultNickname,
+            lastEventCode: d.lastEventCode || ""
+          }, true);
+          if (d.defaultNickname && !$("hubNickInput").value) {
+            $("hubNickInput").value = d.defaultNickname;
+          }
+        },
+        (err) => console.warn("Preferences listener error:", err?.code || err)
+      );
 
       // 2. Real-time Joined & Hosted Event Rolls
-      state.unsubJoined = onSnapshot(collection(state.fbDb, "users", uid, "joinedEvents"), (snap) => {
-        state.joinedEvents = snap.docs.map((docSnap) => ({
-          id: docSnap.id,
-          ...docSnap.data(),
-          updatedMs: docSnap.data().updatedAt?.toMillis?.() || 0
-        })).sort((a, b) => b.updatedMs - a.updatedMs);
-        renderHub();
-      });
+      state.unsubJoined = onSnapshot(
+        collection(state.fbDb, "users", uid, "joinedEvents"),
+        (snap) => {
+          state.joinedEvents = snap.docs.map((docSnap) => ({
+            id: docSnap.id,
+            ...docSnap.data(),
+            updatedMs: docSnap.data().updatedAt?.toMillis?.() || 0
+          })).sort((a, b) => b.updatedMs - a.updatedMs);
+          renderHub();
+        },
+        (err) => console.warn("Joined events listener error:", err?.code || err)
+      );
 
       // 3. Real-time Liked Photos Index
-      state.unsubLikes = onSnapshot(collection(state.fbDb, "users", uid, "eventLikes"), (snap) => {
-        const next = new Set();
-        snap.docs.forEach((d) => next.add(d.data().photoId || d.id));
-        state.likedIds = next;
-        if (state.screen === "GALLERY") renderGallery();
-        updateLightboxLikeBtn();
-      });
+      state.unsubLikes = onSnapshot(
+        collection(state.fbDb, "users", uid, "eventLikes"),
+        (snap) => {
+          const next = new Set();
+          snap.docs.forEach((d) => next.add(d.data().photoId || d.id));
+          state.likedIds = next;
+          if (state.screen === "GALLERY") renderGallery();
+          updateLightboxLikeBtn();
+        },
+        (err) => console.warn("Likes listener error:", err?.code || err)
+      );
     }
 
     // =========================================================================
@@ -2840,32 +2951,91 @@
     // =========================================================================
     async function createNewEvent() {
       const now = Date.now();
-      if ($("createEventSubmitBtn").disabled || (now - state.lastHubActionMs) < 1200) return;
+      const submitBtn = $("createEventSubmitBtn");
+      if (submitBtn.disabled || (now - state.lastHubActionMs) < 900) return;
       const title = $("createTitleInput").value.trim().slice(0, 60);
-      const hostName = ($("createHostNameInput").value.trim() || state.prefs.defaultNickname || "Host").slice(0, 30);
-      const maxShots = Math.max(1, Math.min(100, state.createShots));
-      const revealMode = state.createRevealMode;
-      const revealAtEpochMs = revealMode === "SCHEDULED" ? (Date.now() + state.createDelayHours * 3600000) : 0;
+      if (!title) { showToast(t().enterEventName); return; }
+      const hostName = (($("createHostNameInput").value.trim() || state.prefs.defaultNickname || "Host").trim().slice(0, 30)) || "Host";
+      const maxShots = Math.max(1, Math.min(100, Math.round(Number(state.createShots) || 27)));
+      const revealMode = state.createRevealMode === "SCHEDULED" ? "SCHEDULED" : "INSTANT";
+      const revealAtEpochMs = revealMode === "SCHEDULED"
+        ? Math.floor(Date.now() + Math.max(1, Math.round(Number(state.createDelayHours) || 12)) * 3600000)
+        : 0;
       const pinRaw = $("createPinInput").value.replace(/\D/g, "").slice(0, 6);
-      const pinHash = pinRaw ? await sha256Hex(pinRaw) : "";
-      const coverBase64 = state.createCoverBase64 || "";
-      if (!title) { showToast("Enter an event name"); return; }
+      const coverBase64 = String(state.createCoverBase64 || "").slice(0, 155000);
 
       state.lastHubActionMs = now;
-      $("createEventSubmitBtn").disabled = true;
+      submitBtn.disabled = true;
+      submitBtn.textContent = t().creatingEvent;
       try {
+        const pinHash = pinRaw ? await sha256Hex(pinRaw) : "";
         updatePreferences({ defaultNickname: hostName });
         let code = generateEventCode();
+        let initialEventData = null;
+        let initialGuestData = null;
 
         if (state.user && state.fbDb && state.fbMod) {
-          const { doc, getDoc, setDoc, serverTimestamp } = state.fbMod;
-          for (let i = 0; i < 8; i++) {
-            const existing = await getDoc(doc(state.fbDb, "events", code));
-            if (!existing.exists()) break;
-            code = generateEventCode();
+          if (!navigator.onLine) {
+            throw Object.assign(new Error(t().networkUnavailable), { code: "unavailable" });
           }
+          const { doc, writeBatch, serverTimestamp } = state.fbMod;
           const uid = state.user.uid;
-          await setDoc(doc(state.fbDb, "events", code), {
+          let created = false;
+          let lastErr = null;
+
+          // Single atomic WriteBatch (events + guests + joinedEvents) in 1 roundtrip
+          for (let attempt = 0; attempt < 3; attempt++) {
+            const batch = writeBatch(state.fbDb);
+            batch.set(doc(state.fbDb, "events", code), {
+              eventCode: code,
+              title,
+              hostUid: uid,
+              hostName,
+              hostPinHash: pinHash,
+              maxShotsPerGuest: maxShots,
+              revealMode,
+              revealAtEpochMs,
+              totalPhotosCount: 0,
+              coverBase64,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp()
+            });
+            batch.set(doc(state.fbDb, "events", code, "guests", uid), {
+              guestUid: uid,
+              eventCode: code,
+              hostUid: uid,
+              nickname: hostName,
+              shotsTaken: 0,
+              maxShots,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp()
+            });
+            batch.set(doc(state.fbDb, "users", uid, "joinedEvents", code), {
+              eventCode: code,
+              title,
+              nickname: hostName,
+              role: "HOST",
+              coverBase64,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp()
+            });
+            try {
+              await withTimeout(batch.commit(), 12000, t().requestTimeout);
+              created = true;
+              break;
+            } catch (e) {
+              lastErr = e;
+              if (e?.code === "permission-denied" && attempt < 2) {
+                code = generateEventCode();
+                continue;
+              }
+              throw e;
+            }
+          }
+          if (!created) throw lastErr || new Error("Failed to create event");
+
+          initialEventData = {
+            id: code,
             eventCode: code,
             title,
             hostUid: uid,
@@ -2875,32 +3045,20 @@
             revealMode,
             revealAtEpochMs,
             totalPhotosCount: 0,
-            coverBase64,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp()
-          });
-          await setDoc(doc(state.fbDb, "events", code, "guests", uid), {
+            coverBase64
+          };
+          initialGuestData = {
+            id: uid,
             guestUid: uid,
             eventCode: code,
             hostUid: uid,
             nickname: hostName,
             shotsTaken: 0,
-            maxShots,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp()
-          });
-          await setDoc(doc(state.fbDb, "users", uid, "joinedEvents", code), {
-            eventCode: code,
-            title,
-            nickname: hostName,
-            role: "HOST",
-            coverBase64,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp()
-          });
+            maxShots
+          };
         } else {
           // Local guest/offline event creation
-          state.localEvents[code] = {
+          const localEv = {
             eventCode: code,
             title,
             hostUid: "local_host",
@@ -2915,7 +3073,9 @@
             isHost: true,
             updatedMs: Date.now()
           };
+          state.localEvents[code] = localEv;
           saveLocalEvents();
+          initialEventData = localEv;
         }
 
         closeSheet("hostCreateSheet");
@@ -2923,64 +3083,82 @@
         $("createPinInput").value = "";
         state.createCoverBase64 = "";
         renderCreateCoverPreview();
-        await enterEvent(code, hostName);
-        showToast(`Event ${code} ready!`);
+        await enterEvent(code, hostName, initialEventData, initialGuestData);
+        showToast(t().eventReadyToast(code));
         trackAnalytics("event_created", { maxShots, revealMode });
       } catch (err) {
-        console.error(err);
-        showToast(err?.message || "Failed to create event");
+        console.error("createNewEvent failed:", err);
+        showToast(formatCloudActionError(err, "Failed to create event"));
       } finally {
-        $("createEventSubmitBtn").disabled = false;
+        submitBtn.disabled = false;
+        submitBtn.textContent = t().launchEvent;
       }
     }
 
     async function joinEventByCode(codeRaw, nickRaw) {
       const now = Date.now();
-      if ($("hubJoinBtn").disabled || (now - state.lastHubActionMs) < 800) return;
+      const joinBtn = $("hubJoinBtn");
+      if (joinBtn.disabled || (now - state.lastHubActionMs) < 700) return;
       const code = normalizeCode(codeRaw);
       const nick = (nickRaw || "").trim().slice(0, 30);
-      if (code.length < 4) { showToast("Enter a 4–12 character event code"); return; }
-      if (!nick) { showToast("Enter your display nickname"); return; }
+      if (code.length < 4) { showToast(t().enterValidCode); return; }
+      if (!nick) { showToast(t().enterNickname); return; }
 
       state.lastHubActionMs = now;
-      $("hubJoinBtn").disabled = true;
+      joinBtn.disabled = true;
+      joinBtn.textContent = t().loadingRoll;
       try {
         updatePreferences({ defaultNickname: nick });
+        let initialEventData = null;
+        let initialGuestData = null;
+
         if (state.user && state.fbDb && state.fbMod) {
-          const { doc, getDoc, setDoc, updateDoc, serverTimestamp } = state.fbMod;
+          if (!navigator.onLine) {
+            throw Object.assign(new Error(t().networkUnavailable), { code: "unavailable" });
+          }
+          const { doc, getDoc, writeBatch, serverTimestamp } = state.fbMod;
           const uid = state.user.uid;
           const evRef = doc(state.fbDb, "events", code);
-          const evSnap = await getDoc(evRef);
+          const guestRef = doc(state.fbDb, "events", code, "guests", uid);
+          const joinedRef = doc(state.fbDb, "users", uid, "joinedEvents", code);
+
+          // Fetch event, guest roll, and joinedEvents pass simultaneously (1 roundtrip)
+          const [evSnap, guestSnap, joinedSnap] = await withTimeout(
+            Promise.all([getDoc(evRef), getDoc(guestRef), getDoc(joinedRef)]),
+            12000,
+            t().requestTimeout
+          );
           if (!evSnap.exists()) {
             showToast(t().eventNotFound(code));
             return;
           }
           const evData = evSnap.data();
-          const guestRef = doc(state.fbDb, "events", code, "guests", uid);
-          const guestSnap = await getDoc(guestRef);
+          const maxShots = Math.max(1, Math.min(100, Math.round(Number(evData.maxShotsPerGuest) || 27)));
+          const safeTitle = String(evData.title || code).trim().slice(0, 60) || code;
+          const safeCover = String(evData.coverBase64 || "").slice(0, 155000);
+          const role = evData.hostUid === uid ? "HOST" : "GUEST";
+
+          // Commit guest membership + joinedEvents pass in 1 atomic WriteBatch (1 roundtrip)
+          const batch = writeBatch(state.fbDb);
           if (!guestSnap.exists()) {
-            await setDoc(guestRef, {
+            batch.set(guestRef, {
               guestUid: uid,
               eventCode: code,
               hostUid: evData.hostUid,
               nickname: nick,
               shotsTaken: 0,
-              maxShots: Math.max(1, Math.min(100, Number(evData.maxShotsPerGuest) || 27)),
+              maxShots,
               createdAt: serverTimestamp(),
               updatedAt: serverTimestamp()
             });
           } else {
-            await updateDoc(guestRef, { nickname: nick, updatedAt: serverTimestamp() });
+            batch.update(guestRef, { nickname: nick, updatedAt: serverTimestamp() });
           }
 
-          const role = evData.hostUid === uid ? "HOST" : "GUEST";
-          const joinedRef = doc(state.fbDb, "users", uid, "joinedEvents", code);
-          const joinedSnap = await getDoc(joinedRef);
-          const safeCover = String(evData.coverBase64 || "").slice(0, 155000);
           if (!joinedSnap.exists()) {
-            await setDoc(joinedRef, {
+            batch.set(joinedRef, {
               eventCode: code,
-              title: evData.title,
+              title: safeTitle,
               nickname: nick,
               role,
               coverBase64: safeCover,
@@ -2988,14 +3166,20 @@
               updatedAt: serverTimestamp()
             });
           } else {
-            await updateDoc(joinedRef, {
-              title: evData.title,
+            batch.update(joinedRef, {
+              title: safeTitle,
               nickname: nick,
               role,
               coverBase64: safeCover,
               updatedAt: serverTimestamp()
             });
           }
+          await withTimeout(batch.commit(), 12000, t().requestTimeout);
+
+          initialEventData = { id: code, ...evData, eventCode: code };
+          initialGuestData = guestSnap.exists()
+            ? { id: uid, ...guestSnap.data(), nickname: nick }
+            : { id: uid, guestUid: uid, eventCode: code, hostUid: evData.hostUid, nickname: nick, shotsTaken: 0, maxShots };
         } else {
           // Local / LAN guest mode
           if (!state.localEvents[code]) {
@@ -3019,14 +3203,16 @@
             state.localEvents[code].updatedMs = Date.now();
           }
           saveLocalEvents();
+          initialEventData = state.localEvents[code];
         }
-        await enterEvent(code, nick);
+        await enterEvent(code, nick, initialEventData, initialGuestData);
         trackAnalytics("event_joined", { mode: state.user ? "cloud" : (state.lanMode ? "lan" : "local") });
       } catch (err) {
-        console.error(err);
-        showToast(err?.message || "Could not join event");
+        console.error("joinEventByCode failed:", err);
+        showToast(formatCloudActionError(err, "Could not join event"));
       } finally {
-        $("hubJoinBtn").disabled = false;
+        joinBtn.disabled = false;
+        joinBtn.textContent = t().loadFilmRoll;
       }
     }
 
@@ -3042,23 +3228,30 @@
         const { doc, getDoc, setDoc, serverTimestamp } = state.fbMod;
         const uid = state.user.uid;
         const evRef = doc(state.fbDb, "events", code);
-        const evSnap = await getDoc(evRef);
+        const guestRef = doc(state.fbDb, "events", code, "guests", uid);
+        const [evSnap, guestSnap] = await withTimeout(
+          Promise.all([getDoc(evRef), getDoc(guestRef)]),
+          10000,
+          t().requestTimeout
+        );
         if (!evSnap.exists()) return null;
         const evData = evSnap.data();
-        const guestRef = doc(state.fbDb, "events", code, "guests", uid);
-        const guestSnap = await getDoc(guestRef);
         const nick = (nickname || state.prefs.defaultNickname || state.user.displayName?.split(" ")[0] || "Guest").trim().slice(0, 30) || "Guest";
         if (!guestSnap.exists()) {
-          await setDoc(guestRef, {
-            guestUid: uid,
-            eventCode: code,
-            hostUid: evData.hostUid,
-            nickname: nick,
-            shotsTaken: 0,
-            maxShots: Math.max(1, Math.min(100, Number(evData.maxShotsPerGuest) || 27)),
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp()
-          });
+          await withTimeout(
+            setDoc(guestRef, {
+              guestUid: uid,
+              eventCode: code,
+              hostUid: evData.hostUid,
+              nickname: nick,
+              shotsTaken: 0,
+              maxShots: Math.max(1, Math.min(100, Math.round(Number(evData.maxShotsPerGuest) || 27))),
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp()
+            }),
+            10000,
+            t().requestTimeout
+          );
         }
         return evData;
       } catch (err) {
@@ -3156,15 +3349,15 @@
       );
     }
 
-    async function enterEvent(codeRaw, nickname) {
+    async function enterEvent(codeRaw, nickname, initialEventData = null, initialGuestData = null) {
       const code = normalizeCode(codeRaw);
       stopEventListeners();
-      state.activeEvent = null;
-      state.guestRoll = null;
+      state.activeEvent = initialEventData ? { ...initialEventData, eventCode: code } : null;
+      state.guestRoll = initialGuestData ? { ...initialGuestData, eventCode: code } : null;
       state.remotePhotos = [];
       state.galleryCardNodes.clear();
       $("galleryGrid").innerHTML = "";
-      state.eventPhotoCount = 0;
+      state.eventPhotoCount = Number(initialEventData?.totalPhotosCount || 0);
       state.eventPhotoCountFetchedAt = 0;
       state.galleryLimit = 30;
       state.lastCursor = null;
@@ -3186,39 +3379,74 @@
       } else if (state.user && state.fbDb && state.fbMod) {
         const { doc, onSnapshot } = state.fbMod;
         const uid = state.user.uid;
-        ensureCloudGuestMembership(code, nickname).then((evData) => {
-          if (evData?.hostUid) {
-            state.guestMembershipCache.add(`${uid}_${code}`);
-            adoptLocalShotsForEvent(code, evData.hostUid);
+        if (initialGuestData) {
+          state.guestMembershipCache.add(`${uid}_${code}`);
+          if (initialEventData?.hostUid) {
+            adoptLocalShotsForEvent(code, initialEventData.hostUid);
           }
-        });
-        state.unsubEvent = onSnapshot(doc(state.fbDb, "events", code), (snap) => {
-          if (!snap.exists()) return;
-          const prevDeveloping = isEventDeveloping();
-          state.activeEvent = { id: snap.id, ...snap.data() };
-          updateCameraHud();
-          updateSharedEventToolVisibility();
-          maybeShowEventCoverSplash();
-          if (state.activeEvent.hostUid) {
-            adoptLocalShotsForEvent(code, state.activeEvent.hostUid);
+        } else {
+          // Seed preview metadata immediately from joinedEvents cache when tapping an existing pass
+          const cachedPass = state.joinedEvents.find((e) => normalizeCode(e.eventCode) === code);
+          if (cachedPass && !state.activeEvent) {
+            state.activeEvent = {
+              id: code,
+              eventCode: code,
+              title: cachedPass.title || code,
+              hostUid: cachedPass.role === "HOST" ? uid : "",
+              hostName: cachedPass.nickname || nickname || "Host",
+              hostPinHash: "",
+              maxShotsPerGuest: 27,
+              revealMode: "INSTANT",
+              revealAtEpochMs: 0,
+              totalPhotosCount: 0,
+              coverBase64: cachedPass.coverBase64 || ""
+            };
           }
-          if (prevDeveloping && !isEventDeveloping() && state.screen === "GALLERY") {
-            startGalleryPhotoListener(code);
-          }
-          if (state.screen === "GALLERY") scheduleRenderGallery();
-          if ($("hostConsoleSheet").classList.contains("open")) renderHostConsole();
-        });
-        state.unsubGuest = onSnapshot(doc(state.fbDb, "events", code, "guests", uid), (snap) => {
-          if (snap.exists()) {
-            state.guestRoll = { id: snap.id, ...snap.data() };
-            state.guestMembershipCache.add(`${uid}_${code}`);
+          ensureCloudGuestMembership(code, nickname).then((evData) => {
+            if (evData?.hostUid) {
+              state.guestMembershipCache.add(`${uid}_${code}`);
+              adoptLocalShotsForEvent(code, evData.hostUid);
+            }
+          });
+        }
+
+        state.unsubEvent = onSnapshot(
+          doc(state.fbDb, "events", code),
+          (snap) => {
+            if (!snap.exists()) return;
+            const prevDeveloping = isEventDeveloping();
+            state.activeEvent = { id: snap.id, ...snap.data() };
             updateCameraHud();
-          }
-        });
+            updateSharedEventToolVisibility();
+            maybeShowEventCoverSplash();
+            if (state.activeEvent.hostUid) {
+              adoptLocalShotsForEvent(code, state.activeEvent.hostUid);
+            }
+            if (prevDeveloping && !isEventDeveloping() && state.screen === "GALLERY") {
+              startGalleryPhotoListener(code);
+            }
+            if (state.screen === "GALLERY") scheduleRenderGallery();
+            if ($("hostConsoleSheet").classList.contains("open")) renderHostConsole();
+          },
+          (err) => console.warn("Event listener error:", err?.code || err)
+        );
+        state.unsubGuest = onSnapshot(
+          doc(state.fbDb, "events", code, "guests", uid),
+          (snap) => {
+            if (snap.exists()) {
+              state.guestRoll = { id: snap.id, ...snap.data() };
+              state.guestMembershipCache.add(`${uid}_${code}`);
+              updateCameraHud();
+            }
+          },
+          (err) => console.warn("Guest roll listener error:", err?.code || err)
+        );
         refreshEventPhotoCount(code, true);
-        if (state.screen === "GALLERY") startGalleryPhotoListener(code);
+        if (state.activeEvent) {
+          maybeShowEventCoverSplash();
+        }
       } else {
-        const ev = state.localEvents[code] || {
+        const ev = initialEventData || state.localEvents[code] || {
           eventCode: code, title: `SnapRoll ${code}`, hostUid: "local_host", hostName: nickname || "Guest",
           hostPinHash: "", maxShotsPerGuest: 27, revealMode: "INSTANT", revealAtEpochMs: 0, totalPhotosCount: 0, coverBase64: "", isHost: true
         };

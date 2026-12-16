@@ -20,12 +20,16 @@ import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withTimeout
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Locale
@@ -256,6 +260,7 @@ class SnapRollRepository(
         val safeMaxShots = maxShotsPerGuest.coerceIn(1, 100)
         val pinHash = if (hostPin.isNotBlank()) sha256Hex(hostPin.trim()) else ""
         val safeCover = coverBase64.take(155_000)
+        val safeRevealAtMs = if (revealMode == RevealMode.SCHEDULED) revealAtEpochMs.coerceAtLeast(0L) else 0L
         var code = generateEventCode()
         var path = "events/$code"
 
@@ -263,77 +268,96 @@ class SnapRollRepository(
             val uid = requireUserId()
             require(cleanTitle.isNotBlank()) { "Event title cannot be empty" }
 
-            // Ensure generated event code is unused
-            var attempts = 0
-            while (attempts < 8) {
-                val existingSnap = db.collection("events").document(code).get().await()
-                if (!existingSnap.exists()) break
-                code = generateEventCode()
-                attempts++
-            }
-            path = "events/$code"
+            // Single atomic WriteBatch (events + host guest roll + joinedEvents pass) in 1 roundtrip
+            var committed = false
+            var lastError: Exception? = null
+            for (attempt in 0 until 3) {
+                path = "events/$code"
+                val eventRef = db.collection("events").document(code)
+                val guestRef = eventRef.collection("guests").document(uid)
+                val joinedRef = db.collection("users").document(uid)
+                    .collection("joinedEvents").document(code)
 
-            val eventRef = db.collection("events").document(code)
-            val eventPayload = mapOf(
-                "eventCode" to code,
-                "title" to cleanTitle,
-                "hostUid" to uid,
-                "hostName" to cleanHostName,
-                "hostPinHash" to pinHash,
-                "maxShotsPerGuest" to safeMaxShots.toLong(),
-                "revealMode" to revealMode.name,
-                "revealAtEpochMs" to if (revealMode == RevealMode.SCHEDULED) revealAtEpochMs.coerceAtLeast(0L) else 0L,
-                "totalPhotosCount" to 0L,
-                "coverBase64" to safeCover,
-                "createdAt" to FieldValue.serverTimestamp(),
-                "updatedAt" to FieldValue.serverTimestamp()
-            )
-            eventRef.set(eventPayload).await()
-
-            val guestRef = eventRef.collection("guests").document(uid)
-            val guestPayload = mapOf(
-                "guestUid" to uid,
-                "eventCode" to code,
-                "hostUid" to uid,
-                "nickname" to cleanHostName,
-                "shotsTaken" to 0L,
-                "maxShots" to safeMaxShots.toLong(),
-                "createdAt" to FieldValue.serverTimestamp(),
-                "updatedAt" to FieldValue.serverTimestamp()
-            )
-            guestRef.set(guestPayload).await()
-
-            val joinedRef = db.collection("users").document(uid)
-                .collection("joinedEvents").document(code)
-            joinedRef.set(
-                mapOf(
-                    "eventCode" to code,
-                    "title" to cleanTitle,
-                    "nickname" to cleanHostName,
-                    "role" to "HOST",
-                    "coverBase64" to safeCover,
-                    "createdAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp()
+                val batch = db.batch()
+                batch.set(
+                    eventRef,
+                    mapOf(
+                        "eventCode" to code,
+                        "title" to cleanTitle,
+                        "hostUid" to uid,
+                        "hostName" to cleanHostName,
+                        "hostPinHash" to pinHash,
+                        "maxShotsPerGuest" to safeMaxShots.toLong(),
+                        "revealMode" to revealMode.name,
+                        "revealAtEpochMs" to safeRevealAtMs,
+                        "totalPhotosCount" to 0L,
+                        "coverBase64" to safeCover,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
                 )
-            ).await()
+                batch.set(
+                    guestRef,
+                    mapOf(
+                        "guestUid" to uid,
+                        "eventCode" to code,
+                        "hostUid" to uid,
+                        "nickname" to cleanHostName,
+                        "shotsTaken" to 0L,
+                        "maxShots" to safeMaxShots.toLong(),
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                batch.set(
+                    joinedRef,
+                    mapOf(
+                        "eventCode" to code,
+                        "title" to cleanTitle,
+                        "nickname" to cleanHostName,
+                        "role" to "HOST",
+                        "coverBase64" to safeCover,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                try {
+                    withTimeout(15_000L) {
+                        batch.commit().await()
+                    }
+                    committed = true
+                    break
+                } catch (e: FirebaseFirestoreException) {
+                    lastError = e
+                    if (e.code == FirebaseFirestoreException.Code.PERMISSION_DENIED && attempt < 2) {
+                        code = generateEventCode()
+                        continue
+                    }
+                    throw e
+                }
+            }
+            if (!committed) {
+                throw lastError ?: IllegalStateException("Failed to create event")
+            }
 
-            val createdDoc = eventRef.get().await().toObject(
-                EventDoc::class.java,
-                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-            ) ?: EventDoc(
-                id = code,
-                eventCode = code,
-                title = cleanTitle,
-                hostUid = uid,
-                hostName = cleanHostName,
-                hostPinHash = pinHash,
-                maxShotsPerGuest = safeMaxShots.toLong(),
-                revealMode = revealMode.name,
-                revealAtEpochMs = if (revealMode == RevealMode.SCHEDULED) revealAtEpochMs else 0L,
-                totalPhotosCount = 0L,
-                coverBase64 = safeCover
+            Result.success(
+                EventDoc(
+                    id = code,
+                    eventCode = code,
+                    title = cleanTitle,
+                    hostUid = uid,
+                    hostName = cleanHostName,
+                    hostPinHash = pinHash,
+                    maxShotsPerGuest = safeMaxShots.toLong(),
+                    revealMode = revealMode.name,
+                    revealAtEpochMs = safeRevealAtMs,
+                    totalPhotosCount = 0L,
+                    coverBase64 = safeCover
+                )
             )
-            Result.success(createdDoc)
+        } catch (e: TimeoutCancellationException) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(IllegalStateException("Request timed out — check your internet connection and try again."))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -354,7 +378,20 @@ class SnapRollRepository(
             require(nickname.isNotBlank()) { "Please enter your display nickname" }
 
             val eventRef = db.collection("events").document(code)
-            val eventSnap = eventRef.get().await()
+            val guestRef = eventRef.collection("guests").document(uid)
+            val joinedRef = db.collection("users").document(uid)
+                .collection("joinedEvents").document(code)
+
+            // Fetch event, guest roll, and joinedEvents pass simultaneously (1 roundtrip)
+            val (eventSnap, guestSnap, joinedSnap) = withTimeout(15_000L) {
+                coroutineScope {
+                    val eventDeferred = async { eventRef.get().await() }
+                    val guestDeferred = async { guestRef.get().await() }
+                    val joinedDeferred = async { joinedRef.get().await() }
+                    Triple(eventDeferred.await(), guestDeferred.await(), joinedDeferred.await())
+                }
+            }
+
             if (!eventSnap.exists()) {
                 return Result.failure(IllegalArgumentException("No event found for code \"$code\""))
             }
@@ -363,10 +400,15 @@ class SnapRollRepository(
                 DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
             ) ?: return Result.failure(IllegalStateException("Could not parse event details"))
 
-            val guestRef = eventRef.collection("guests").document(uid)
-            val guestSnap = guestRef.get().await()
+            val safeTitle = eventDoc.title.trim().take(60).ifBlank { code }
+            val safeCover = eventDoc.coverBase64.take(155_000)
+            val role = if (eventDoc.hostUid == uid) "HOST" else "GUEST"
+
+            // Commit guest roll + joinedEvents pass in 1 atomic WriteBatch (1 roundtrip)
+            val batch = db.batch()
             if (!guestSnap.exists()) {
-                guestRef.set(
+                batch.set(
+                    guestRef,
                     mapOf(
                         "guestUid" to uid,
                         "eventCode" to code,
@@ -377,45 +419,51 @@ class SnapRollRepository(
                         "createdAt" to FieldValue.serverTimestamp(),
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
-                ).await()
+                )
             } else {
-                guestRef.update(
+                batch.update(
+                    guestRef,
                     mapOf(
                         "nickname" to nickname,
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
-                ).await()
+                )
             }
 
-            val role = if (eventDoc.hostUid == uid) "HOST" else "GUEST"
-            val joinedRef = db.collection("users").document(uid)
-                .collection("joinedEvents").document(code)
-            val joinedSnap = joinedRef.get().await()
             if (!joinedSnap.exists()) {
-                joinedRef.set(
+                batch.set(
+                    joinedRef,
                     mapOf(
                         "eventCode" to code,
-                        "title" to eventDoc.title,
+                        "title" to safeTitle,
                         "nickname" to nickname,
                         "role" to role,
-                        "coverBase64" to eventDoc.coverBase64.take(155_000),
+                        "coverBase64" to safeCover,
                         "createdAt" to FieldValue.serverTimestamp(),
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
-                ).await()
+                )
             } else {
-                joinedRef.update(
+                batch.update(
+                    joinedRef,
                     mapOf(
-                        "title" to eventDoc.title,
+                        "title" to safeTitle,
                         "nickname" to nickname,
                         "role" to role,
-                        "coverBase64" to eventDoc.coverBase64.take(155_000),
+                        "coverBase64" to safeCover,
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
-                ).await()
+                )
+            }
+
+            withTimeout(15_000L) {
+                batch.commit().await()
             }
 
             Result.success(eventDoc)
+        } catch (e: TimeoutCancellationException) {
+            handleFirestoreError(e, OperationType.WRITE, eventPath)
+            Result.failure(IllegalStateException("Request timed out — check your internet connection and try again."))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

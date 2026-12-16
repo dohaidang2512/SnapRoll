@@ -615,5 +615,69 @@ test("Outsiders cannot like event photos and an account can host and join unlimi
   }
 });
 
+test("Single atomic WriteBatch creates event + host guest + joinedEvent in one roundtrip and blocks forged batches", async () => {
+  const hostDb = testEnv.authenticatedContext(HOST_UID).firestore();
+  const guestDb = testEnv.authenticatedContext(GUEST_UID).firestore();
+  const code = "BATCH1";
+
+  const createBatch = hostDb.batch();
+  createBatch.set(hostDb.collection("events").doc(code), makeEventPayload({ eventCode: code, title: "Atomic Batch Party" }));
+  createBatch.set(
+    hostDb.collection("events").doc(code).collection("guests").doc(HOST_UID),
+    makeGuestPayload(HOST_UID, { eventCode: code })
+  );
+  createBatch.set(
+    hostDb.collection("users").doc(HOST_UID).collection("joinedEvents").doc(code),
+    {
+      eventCode: code,
+      title: "Atomic Batch Party",
+      nickname: "Alice",
+      role: "HOST",
+      createdAt: pastDate(2000),
+      updatedAt: pastDate(2000),
+    }
+  );
+  await assertSucceeds(createBatch.commit());
+
+  // Guest joins in one atomic WriteBatch (guest doc + joinedEvents doc)
+  const joinBatch = guestDb.batch();
+  joinBatch.set(
+    guestDb.collection("events").doc(code).collection("guests").doc(GUEST_UID),
+    makeGuestPayload(GUEST_UID, { eventCode: code })
+  );
+  joinBatch.set(
+    guestDb.collection("users").doc(GUEST_UID).collection("joinedEvents").doc(code),
+    {
+      eventCode: code,
+      title: "Atomic Batch Party",
+      nickname: "Bob",
+      role: "GUEST",
+      createdAt: pastDate(1500),
+      updatedAt: pastDate(1500),
+    }
+  );
+  await assertSucceeds(joinBatch.commit());
+
+  // Forged batch creating guest + joinedEvent without an existing event must fail
+  const forgedBatch = guestDb.batch();
+  forgedBatch.set(
+    guestDb.collection("events").doc("NOEVT1").collection("guests").doc(GUEST_UID),
+    makeGuestPayload(GUEST_UID, { eventCode: "NOEVT1" })
+  );
+  forgedBatch.set(
+    guestDb.collection("users").doc(GUEST_UID).collection("joinedEvents").doc("NOEVT1"),
+    {
+      eventCode: "NOEVT1",
+      title: "Ghost Event",
+      nickname: "Bob",
+      role: "GUEST",
+      createdAt: pastDate(1500),
+      updatedAt: pastDate(1500),
+    }
+  );
+  await assertFails(forgedBatch.commit());
+});
+
+
 
 

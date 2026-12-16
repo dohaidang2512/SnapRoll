@@ -198,8 +198,8 @@ service cloud.firestore {
                          incoming().eventCode == eventCode &&
                          incoming().shotsTaken == 0 &&
                          isValidGuestRoll(incoming()) &&
-                         exists(/databases/$(database)/documents/events/$(eventCode)) &&
-                         incoming().hostUid == get(/databases/$(database)/documents/events/$(eventCode)).data.hostUid;
+                         existsAfter(/databases/$(database)/documents/events/$(eventCode)) &&
+                         incoming().hostUid == getAfter(/databases/$(database)/documents/events/$(eventCode)).data.hostUid;
 
         allow update: if isSignedIn() &&
                          isValidEventCode(eventCode) &&
@@ -371,7 +371,7 @@ service cloud.firestore {
                        incoming().keys().hasOnly(['eventCode', 'title', 'nickname', 'role', 'coverBase64', 'createdAt', 'updatedAt']) &&
                        incoming().eventCode == eventCode &&
                        isValidJoinedEvent(incoming()) &&
-                       exists(/databases/$(database)/documents/events/$(eventCode));
+                       existsAfter(/databases/$(database)/documents/events/$(eventCode));
 
       allow update: if isSignedIn() &&
                        isValidId(userId) &&
