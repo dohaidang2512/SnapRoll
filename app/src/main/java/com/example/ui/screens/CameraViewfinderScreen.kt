@@ -43,7 +43,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.AddToDrive
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CalendarToday
 import androidx.compose.material.icons.filled.CameraAlt
@@ -143,7 +142,6 @@ fun CameraViewfinderScreen(
     onCaptureFailed: (String) -> Unit,
     onRetryQueue: () -> Unit,
     onDiscardQueuedShot: (String) -> Unit,
-    onOpenDriveCloud: () -> Unit,
     onOpenQrPass: () -> Unit,
     onOpenAppearance: () -> Unit,
     onOpenGeminiStudio: () -> Unit,
@@ -743,29 +741,6 @@ fun CameraViewfinderScreen(
                                     modifier = Modifier.size(15.dp)
                                 )
                                 Text(text = label, style = MaterialTheme.typography.labelSmall, color = PureFrost)
-                            }
-                        }
-
-                        // Google Drive Permanent Cloud Tag
-                        LiquidGlassPill(
-                            onClick = {
-                                showCenterTools = false
-                                onOpenDriveCloud()
-                            },
-                            modifier = Modifier.testTag("camera_drive_cloud_pill"),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.AddToDrive,
-                                    contentDescription = strings.driveCloudTag,
-                                    tint = EmeraldSync,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                                Text(text = strings.driveCloudTag, style = MaterialTheme.typography.labelSmall, color = PureFrost)
                             }
                         }
 

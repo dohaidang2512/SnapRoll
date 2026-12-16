@@ -33,8 +33,7 @@ class UploadQueueManager(
     private val dao: PendingShotDao,
     private val repository: SnapRollRepository,
     private val userId: String,
-    private val scope: CoroutineScope,
-    private val onShotUploaded: (suspend (PendingShotEntity, ByteArray) -> Unit)? = null
+    private val scope: CoroutineScope
 ) {
     private val syncMutex = Mutex()
     private var loopJob: Job? = null
@@ -165,11 +164,6 @@ class UploadQueueManager(
                 nextRetryAtMs = 0L,
                 lastError = null
             )
-            if (onShotUploaded != null) {
-                scope.launch(Dispatchers.IO) {
-                    runCatching { onShotUploaded.invoke(shot, fullBytes) }
-                }
-            }
         } else {
             val errMsg = result.exceptionOrNull()?.localizedMessage ?: "Network retry scheduled"
             val isTerminal = errMsg.contains("EVENT_DELETED", ignoreCase = true)

@@ -923,7 +923,6 @@
       <button id="toolRefreshBtn" class="pill-btn glass gal-only hidden" type="button">Refresh</button>
       <!-- Shared Event Tags -->
       <button id="toolQrBtn" class="pill-btn glass mono" type="button">QR</button>
-      <button id="toolDriveBtn" class="pill-btn glass" type="button" style="color:var(--emerald);">Drive Cloud</button>
       <button id="toolAppearanceBtn" class="pill-btn glass" type="button">Theme & Language</button>
       <button id="toolViewCoverBtn" class="pill-btn glass hidden" type="button" style="color:var(--amber);">Cover</button>
       <button id="toolHostConsoleBtn" class="pill-btn glass active hidden" type="button">Host Controls</button>
@@ -1210,67 +1209,6 @@
     </div>
   </div>
 
-  <!-- E2. Google Drive Permanent Cloud Sheet -->
-  <div id="driveCloudSheet" class="sheet-backdrop">
-    <div class="sheet-panel">
-      <div class="sheet-handle"></div>
-      <div class="sheet-header">
-        <div>
-          <div class="sheet-title" id="driveSheetTitle">Google Drive Cloud</div>
-          <div style="font-size:12.5px; color:var(--muted); margin-top:2px;" id="driveSheetSub">Permanent cloud backup &amp; Drive-to-Web upload</div>
-        </div>
-        <button id="driveCloseBtn" class="icon-btn glass" type="button" aria-label="Close">
-          <svg class="ic" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-        </button>
-      </div>
-
-      <div id="driveStatusLine" class="hidden" style="font-size:12.5px; color:var(--amber); background:rgba(245,158,11,0.12); padding:9px 12px; border-radius:12px;"></div>
-
-      <div class="glass ruby-border" style="border-radius:18px; padding:14px; display:flex; flex-direction:column; gap:12px;">
-        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
-          <div style="font-size:14px; font-weight:700;" id="driveConnHeading">Google Drive Permission</div>
-          <span id="driveConnBadge" class="pass-code-pill mono" style="font-size:11px;">Not connected</span>
-        </div>
-
-        <button id="driveConnectBtn" class="primary-btn" type="button">Connect Google Drive</button>
-
-        <div id="driveConnectedControls" class="hidden" style="display:flex; flex-direction:column; gap:10px;">
-          <label style="display:flex; justify-content:space-between; align-items:center; gap:10px; cursor:pointer;">
-            <div>
-              <div style="font-size:13.5px; font-weight:700;" id="driveAutoBackupLbl">Auto-backup new shots</div>
-              <div style="font-size:12px; color:var(--muted);" id="driveAutoBackupSub">Save every synced photo to Drive / SnapRoll</div>
-            </div>
-            <input id="driveAutoBackupChk" type="checkbox" style="width:20px; height:20px; accent-color:var(--accent);" />
-          </label>
-
-          <div id="driveProgressWrap" class="hidden" style="display:flex; flex-direction:column; gap:6px;">
-            <div style="display:flex; justify-content:space-between; font-size:12px;">
-              <span id="driveProgressLbl" style="color:var(--amber);">Backing up…</span>
-              <span id="driveProgressCount" class="mono">0/0</span>
-            </div>
-            <div class="progress-track"><div id="driveProgressFill" class="progress-fill" style="width:0%;"></div></div>
-          </div>
-
-          <div style="display:flex; gap:8px;">
-            <button id="driveBackupRollBtn" class="primary-btn" style="flex:1;" type="button">Save Roll to Drive</button>
-            <a id="driveOpenFolderBtn" class="outline-btn hidden" target="_blank" rel="noopener noreferrer" style="text-decoration:none; padding:0 14px;">Open ↗</a>
-          </div>
-        </div>
-      </div>
-
-      <div id="driveImportSection" class="hidden" style="display:flex; flex-direction:column; gap:8px;">
-        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
-          <div>
-            <div style="font-size:14.5px; font-weight:700;" id="driveUploadWebTitle">Upload from Drive to Web</div>
-            <div style="font-size:12px; color:var(--muted);" id="driveUploadWebSub">Send saved SnapRoll Drive photos directly into this event roll</div>
-          </div>
-          <button id="driveRefreshPhotosBtn" class="pill-btn glass" type="button">Refresh</button>
-        </div>
-        <div id="drivePhotosList" style="display:flex; flex-direction:column; gap:8px; max-height:240px; overflow-y:auto;"></div>
-      </div>
-    </div>
-  </div>
-
   <!-- F. Event Start Cover Splash Overlay -->
   <div id="eventCoverSplash" class="cover-splash">
     <img id="coverSplashImg" class="cover-splash-img" alt="Event cover" />
@@ -1504,21 +1442,7 @@
         enterValidCode: "Enter a 4–12 character event code",
         enterNickname: "Enter your display nickname",
         eventReadyToast: (c) => `Event ${c} ready!`,
-        deletingBtn: "Deleting…",
-        driveCloudBtn: "Drive Cloud",
-        driveSheetTitle: "Google Drive Cloud",
-        driveSheetSub: "Permanent cloud backup & Drive-to-Web upload",
-        driveConnected: "Connected",
-        driveDisconnected: "Not connected",
-        driveConnectBtn: "Connect Google Drive",
-        driveReconnectBtn: "Reconnect Google Drive",
-        driveAutoBackupLbl: "Auto-backup new shots",
-        driveAutoBackupSub: "Save every synced frame to Drive / SnapRoll",
-        driveBackupRollBtn: "Save Roll to Drive",
-        driveUploadWebTitle: "Upload from Drive to Web",
-        driveUploadWebSub: "Import saved SnapRoll Drive photos straight into this event roll",
-        driveToWebBtn: "To Web",
-        driveEmptyList: "No SnapRoll photos in Drive yet. Back up a roll first to reuse frames across events."
+        deletingBtn: "Deleting…"
       },
       vi: {
         authHeadline: "Chụp trọn đêm tiệc.\nRửa ảnh cùng nhau.",
@@ -1683,21 +1607,7 @@
         enterValidCode: "Nhập mã sự kiện từ 4–12 ký tự",
         enterNickname: "Vui lòng nhập tên hiển thị của bạn",
         eventReadyToast: (c) => `Sự kiện ${c} đã sẵn sàng!`,
-        deletingBtn: "Đang xoá…",
-        driveCloudBtn: "Drive Cloud",
-        driveSheetTitle: "Đám mây Google Drive",
-        driveSheetSub: "Sao lưu vĩnh viễn lên Drive & tải từ Drive lên Web",
-        driveConnected: "Đã kết nối",
-        driveDisconnected: "Chưa kết nối",
-        driveConnectBtn: "Kết nối Google Drive",
-        driveReconnectBtn: "Kết nối lại Google Drive",
-        driveAutoBackupLbl: "Tự động sao lưu ảnh mới",
-        driveAutoBackupSub: "Lưu mọi ảnh đã đồng bộ vào Drive / SnapRoll",
-        driveBackupRollBtn: "Lưu cuộn lên Drive",
-        driveUploadWebTitle: "Tải ảnh từ Drive lên Web",
-        driveUploadWebSub: "Đưa ảnh đã lưu trên Google Drive SnapRoll trực tiếp vào cuộn sự kiện",
-        driveToWebBtn: "Lên Web",
-        driveEmptyList: "Chưa có ảnh SnapRoll nào trên Drive. Hãy sao lưu cuộn phim trước để dùng lại."
+        deletingBtn: "Đang xoá…"
       }
     };
 
@@ -1825,14 +1735,6 @@
       hubSearch: "",
       hubVisibleLimit: 24,
       lastHubActionMs: 0,
-      // Google Drive Permanent Cloud state
-      driveToken: null,
-      driveTokenExpiryMs: 0,
-      driveAutoBackup: localStorage.getItem("snaproll_drive_autobackup") !== "false",
-      driveFolderCache: {},
-      driveLastFolderUrl: "",
-      driveImages: [],
-      driveBusy: false,
       flipBadgeTimer: null
     };
 
@@ -2429,15 +2331,6 @@
       $("coverSplashTag").textContent = s.coverTag;
       $("coverSplashStartBtn").textContent = s.startShooting;
       $("toolQrBtn").textContent = state.activeEvent?.eventCode || "QR";
-      $("toolDriveBtn").textContent = s.driveCloudBtn;
-      $("driveSheetTitle").textContent = s.driveSheetTitle;
-      $("driveSheetSub").textContent = s.driveSheetSub;
-      $("driveAutoBackupLbl").textContent = s.driveAutoBackupLbl;
-      $("driveAutoBackupSub").textContent = s.driveAutoBackupSub;
-      $("driveBackupRollBtn").textContent = s.driveBackupRollBtn;
-      $("driveUploadWebTitle").textContent = s.driveUploadWebTitle;
-      $("driveUploadWebSub").textContent = s.driveUploadWebSub;
-      $("driveRefreshPhotosBtn").textContent = s.refreshBtn;
       $("lbLoadingPill").textContent = s.loadingFull;
       $("lbDownloadBtn").textContent = s.savePhoto;
 
@@ -2527,16 +2420,9 @@
         state.fbReady = true;
 
         // Handle redirect result if returning from mobile Google login redirect
-        authMod.getRedirectResult(auth)
-          .then((res) => {
-            if (res) {
-              const cred = authMod.GoogleAuthProvider.credentialFromResult(res);
-              if (cred?.accessToken) storeDriveAccessToken(cred.accessToken);
-            }
-          })
-          .catch((e) => {
-            if (e?.code) showAuthError(formatAuthError(e));
-          });
+        authMod.getRedirectResult(auth).catch((e) => {
+          if (e?.code) showAuthError(formatAuthError(e));
+        });
 
         authMod.onAuthStateChanged(auth, (user) => {
           const prevUid = state.user?.uid || null;
@@ -2636,47 +2522,6 @@
       box.classList.remove("hidden");
     }
 
-    const DRIVE_TOKEN_STORAGE_KEY = "snaproll_drive_oauth_v1";
-    const DRIVE_SCOPE = "https://www.googleapis.com/auth/drive.file";
-
-    function loadStoredDriveToken() {
-      try {
-        const raw = sessionStorage.getItem(DRIVE_TOKEN_STORAGE_KEY);
-        if (!raw) return null;
-        const parsed = JSON.parse(raw);
-        if (parsed?.token && Number(parsed.expiresAt || 0) > Date.now() + 60000) {
-          state.driveToken = parsed.token;
-          state.driveTokenExpiryMs = Number(parsed.expiresAt);
-          return parsed.token;
-        }
-      } catch (_) {}
-      state.driveToken = null;
-      state.driveTokenExpiryMs = 0;
-      return null;
-    }
-
-    function storeDriveAccessToken(token) {
-      if (!token) return;
-      const expiresAt = Date.now() + 50 * 60 * 1000;
-      state.driveToken = token;
-      state.driveTokenExpiryMs = expiresAt;
-      try {
-        sessionStorage.setItem(DRIVE_TOKEN_STORAGE_KEY, JSON.stringify({ token, expiresAt }));
-      } catch (_) {}
-      if ($("driveCloudSheet")?.classList.contains("open")) renderDriveCloudSheet();
-    }
-
-    function clearDriveAccessToken() {
-      state.driveToken = null;
-      state.driveTokenExpiryMs = 0;
-      try { sessionStorage.removeItem(DRIVE_TOKEN_STORAGE_KEY); } catch (_) {}
-    }
-
-    function getActiveDriveToken() {
-      if (state.driveToken && state.driveTokenExpiryMs > Date.now() + 30000) return state.driveToken;
-      return loadStoredDriveToken();
-    }
-
     async function handleGoogleSignIn() {
       showAuthError("");
       if (!state.fbReady || !state.fbAuth || !state.fbMod) {
@@ -2691,16 +2536,12 @@
       btn.disabled = true;
       try {
         const provider = new state.fbMod.GoogleAuthProvider();
-        provider.addScope(DRIVE_SCOPE);
         provider.setCustomParameters({ prompt: "select_account" });
-        const result = await state.fbMod.signInWithPopup(state.fbAuth, provider);
-        const cred = state.fbMod.GoogleAuthProvider.credentialFromResult(result);
-        if (cred?.accessToken) storeDriveAccessToken(cred.accessToken);
+        await state.fbMod.signInWithPopup(state.fbAuth, provider);
       } catch (err) {
         if (err?.code === "auth/popup-blocked" || err?.code === "auth/operation-not-supported-in-this-environment") {
           try {
             const provider = new state.fbMod.GoogleAuthProvider();
-            provider.addScope(DRIVE_SCOPE);
             provider.setCustomParameters({ prompt: "select_account" });
             await state.fbMod.signInWithRedirect(state.fbAuth, provider);
             return;
@@ -2712,302 +2553,6 @@
         }
       } finally {
         btn.disabled = false;
-      }
-    }
-
-    async function connectGoogleDrivePermission() {
-      if (!state.fbReady || !state.fbAuth || !state.fbMod) {
-        showToast("Sign in with Google online to enable Google Drive");
-        return;
-      }
-      const btn = $("driveConnectBtn");
-      btn.disabled = true;
-      try {
-        const provider = new state.fbMod.GoogleAuthProvider();
-        provider.addScope(DRIVE_SCOPE);
-        provider.setCustomParameters({ prompt: "consent select_account" });
-        const result = state.user && typeof state.fbMod.reauthenticateWithPopup === "function"
-          ? await state.fbMod.reauthenticateWithPopup(state.user, provider).catch(() => state.fbMod.signInWithPopup(state.fbAuth, provider))
-          : await state.fbMod.signInWithPopup(state.fbAuth, provider);
-        const cred = state.fbMod.GoogleAuthProvider.credentialFromResult(result);
-        if (cred?.accessToken) {
-          storeDriveAccessToken(cred.accessToken);
-          setDriveStatus("Google Drive connected for permanent cloud backup!");
-          renderDriveCloudSheet();
-          await loadDrivePhotosForWebUpload();
-        } else {
-          setDriveStatus("Google Drive token was not returned — try again.");
-        }
-      } catch (err) {
-        setDriveStatus(err?.message || "Google Drive authorization cancelled.");
-      } finally {
-        btn.disabled = false;
-      }
-    }
-
-    function setDriveStatus(msg) {
-      const el = $("driveStatusLine");
-      if (!el) return;
-      if (!msg) { el.classList.add("hidden"); el.textContent = ""; return; }
-      el.textContent = msg;
-      el.classList.remove("hidden");
-    }
-
-    async function driveApiJson(url, opts = {}) {
-      const token = getActiveDriveToken();
-      if (!token) throw Object.assign(new Error("Connect Google Drive first"), { status: 401 });
-      const res = await withTimeout(fetch(url, {
-        ...opts,
-        headers: {
-          Authorization: `Bearer ${token}`,
-          ...(opts.headers || {})
-        }
-      }), 20000);
-      if (res.status === 401) {
-        clearDriveAccessToken();
-        renderDriveCloudSheet();
-        throw Object.assign(new Error("Google Drive session expired — reconnect Drive"), { status: 401 });
-      }
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw Object.assign(new Error(data?.error?.message || `Google Drive error (${res.status})`), { status: res.status });
-      return data;
-    }
-
-    async function findOrCreateDriveFolder(name, parentId = null) {
-      const escaped = String(name).replace(/'/g, "\\'");
-      const parentQ = parentId ? ` and '${parentId}' in parents` : "";
-      const q = encodeURIComponent(`mimeType = 'application/vnd.google-apps.folder' and name = '${escaped}' and trashed = false${parentQ}`);
-      const found = await driveApiJson(`https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name,webViewLink)&pageSize=1`);
-      if (found.files && found.files.length > 0) {
-        const f = found.files[0];
-        return { folderId: f.id, webViewLink: f.webViewLink || `https://drive.google.com/drive/folders/${f.id}` };
-      }
-      const created = await driveApiJson("https://www.googleapis.com/drive/v3/files?fields=id,name,webViewLink", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          name,
-          mimeType: "application/vnd.google-apps.folder",
-          ...(parentId ? { parents: [parentId] } : {})
-        })
-      });
-      return { folderId: created.id, webViewLink: created.webViewLink || `https://drive.google.com/drive/folders/${created.id}` };
-    }
-
-    async function ensureDriveEventFolder(eventTitle, eventCode) {
-      if (state.driveFolderCache[eventCode]) return state.driveFolderCache[eventCode];
-      const root = await findOrCreateDriveFolder("SnapRoll", null);
-      const safeTitle = String(eventTitle || "Event Roll").replace(/["'\\/]/g, " ").trim().slice(0, 48) || "Event Roll";
-      const folder = await findOrCreateDriveFolder(`${safeTitle} (${eventCode})`, root.folderId);
-      state.driveFolderCache[eventCode] = folder;
-      state.driveLastFolderUrl = folder.webViewLink;
-      return folder;
-    }
-
-    async function uploadBase64ToGoogleDrive(base64Jpeg, fileName, folderId) {
-      const token = getActiveDriveToken();
-      if (!token) throw Object.assign(new Error("Connect Google Drive first"), { status: 401 });
-      const escaped = String(fileName).replace(/'/g, "\\'");
-      const dupQ = encodeURIComponent(`name = '${escaped}' and '${folderId}' in parents and trashed = false`);
-      const dupCheck = await driveApiJson(`https://www.googleapis.com/drive/v3/files?q=${dupQ}&fields=files(id,name,webViewLink)&pageSize=1`);
-      if (dupCheck.files && dupCheck.files.length > 0) return dupCheck.files[0];
-
-      const bin = base64ToUint8Array(base64Jpeg);
-      const metadata = new Blob([JSON.stringify({
-        name: fileName,
-        parents: [folderId],
-        mimeType: "image/jpeg"
-      })], { type: "application/json" });
-      const media = new Blob([bin], { type: "image/jpeg" });
-      const form = new FormData();
-      form.append("metadata", metadata);
-      form.append("file", media);
-
-      const res = await withTimeout(fetch("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,webViewLink", {
-        method: "POST",
-        headers: { Authorization: `Bearer ${token}` },
-        body: form
-      }), 25000);
-      if (res.status === 401) {
-        clearDriveAccessToken();
-        throw Object.assign(new Error("Google Drive session expired"), { status: 401 });
-      }
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data?.error?.message || `Drive upload failed (${res.status})`);
-      return data;
-    }
-
-    async function autoBackupShotToDriveIfEnabled(shot) {
-      if (!state.driveAutoBackup || !getActiveDriveToken() || !shot?.fullBase64) return;
-      try {
-        const title = state.activeEvent?.eventCode === shot.eventCode ? state.activeEvent.title : "SnapRoll Event";
-        const folder = await ensureDriveEventFolder(title, shot.eventCode);
-        const fileName = `SnapRoll_${shot.eventCode}_shot${shot.shotNumber}_${String(shot.photoId || "").slice(-6)}.jpg`;
-        await uploadBase64ToGoogleDrive(shot.fullBase64, fileName, folder.folderId);
-      } catch (err) {
-        console.warn("Drive auto-backup skipped:", err?.message || err);
-      }
-    }
-
-    async function backupActiveRollToDrive() {
-      if (state.driveBusy) return;
-      const ev = state.activeEvent;
-      if (!ev) return;
-      if (!getActiveDriveToken()) {
-        setDriveStatus("Tap Connect Google Drive first.");
-        return;
-      }
-      const items = getCombinedGalleryItems();
-      if (!items.length) {
-        setDriveStatus("No photos in this roll yet to back up.");
-        return;
-      }
-      state.driveBusy = true;
-      $("driveBackupRollBtn").disabled = true;
-      $("driveProgressWrap").classList.remove("hidden");
-      setDriveStatus("");
-      let uploaded = 0;
-      let skipped = 0;
-      try {
-        $("driveProgressLbl").textContent = "Preparing Google Drive folder…";
-        $("driveProgressCount").textContent = `0/${items.length}`;
-        $("driveProgressFill").style.width = "5%";
-        const folder = await ensureDriveEventFolder(ev.title, ev.eventCode);
-        for (let i = 0; i < items.length; i++) {
-          const item = items[i];
-          $("driveProgressLbl").textContent = `Backing up #${item.shotNumber || (i + 1)}…`;
-          $("driveProgressCount").textContent = `${i + 1}/${items.length}`;
-          $("driveProgressFill").style.width = `${Math.round(((i + 1) / items.length) * 100)}%`;
-          const b64 = await resolveFullBase64(item);
-          if (!b64) { skipped++; continue; }
-          const fileName = `SnapRoll_${ev.eventCode}_shot${item.shotNumber || (i + 1)}_${String(item.photoId || "").slice(-6)}.jpg`;
-          await uploadBase64ToGoogleDrive(b64, fileName, folder.folderId);
-          uploaded++;
-        }
-        setDriveStatus(skipped ? `Saved ${uploaded} photos to Google Drive (${skipped} skipped)` : `Saved all ${uploaded} photos permanently to Google Drive!`);
-        showToast(`Backed up ${uploaded} photos to Google Drive!`);
-        renderDriveCloudSheet();
-        await loadDrivePhotosForWebUpload();
-      } catch (err) {
-        setDriveStatus(err?.message || "Google Drive backup failed");
-      } finally {
-        state.driveBusy = false;
-        $("driveBackupRollBtn").disabled = false;
-        $("driveProgressWrap").classList.add("hidden");
-      }
-    }
-
-    async function loadDrivePhotosForWebUpload() {
-      if (!getActiveDriveToken()) return;
-      const list = $("drivePhotosList");
-      list.textContent = "Loading Google Drive photos…";
-      try {
-        const q = encodeURIComponent("mimeType contains 'image/' and trashed = false");
-        const fields = encodeURIComponent("files(id,name,mimeType,webViewLink,createdTime)");
-        const orderBy = encodeURIComponent("createdTime desc");
-        const data = await driveApiJson(`https://www.googleapis.com/drive/v3/files?q=${q}&fields=${fields}&orderBy=${orderBy}&pageSize=30`);
-        state.driveImages = Array.isArray(data.files) ? data.files : [];
-        renderDrivePhotosList();
-      } catch (err) {
-        list.textContent = err?.message || "Could not load Drive photos";
-      }
-    }
-
-    function renderDrivePhotosList() {
-      const s = t();
-      const list = $("drivePhotosList");
-      list.textContent = "";
-      if (!state.driveImages.length) {
-        const empty = document.createElement("div");
-        empty.style.cssText = "font-size:12.5px; color:var(--muted); padding:6px 0;";
-        empty.textContent = s.driveEmptyList;
-        list.appendChild(empty);
-        return;
-      }
-      const frag = document.createDocumentFragment();
-      for (const file of state.driveImages) {
-        const row = document.createElement("div");
-        row.className = "mod-row";
-        const meta = document.createElement("div");
-        meta.style.cssText = "flex:1; min-width:0;";
-        const top = document.createElement("div");
-        top.style.cssText = "font-size:13.5px; font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;";
-        top.textContent = file.name || "SnapRoll Photo";
-        const sub = document.createElement("div");
-        sub.style.cssText = "font-size:11.5px; color:var(--muted);";
-        sub.textContent = String(file.createdTime || "").slice(0, 10) || "Google Drive";
-        meta.appendChild(top);
-        meta.appendChild(sub);
-
-        const btn = document.createElement("button");
-        btn.className = "pill-btn solid-accent";
-        btn.type = "button";
-        btn.textContent = s.driveToWebBtn;
-        btn.onclick = () => importDrivePhotoToWebRoll(file, btn);
-
-        row.appendChild(meta);
-        row.appendChild(btn);
-        frag.appendChild(row);
-      }
-      list.appendChild(frag);
-    }
-
-    async function importDrivePhotoToWebRoll(file, btnEl) {
-      const token = getActiveDriveToken();
-      if (!token || !state.activeEvent) return;
-      if (btnEl) { btnEl.disabled = true; btnEl.textContent = "…"; }
-      setDriveStatus(`Downloading "${file.name}" from Google Drive…`);
-      try {
-        const res = await withTimeout(fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(file.id)}?alt=media`, {
-          headers: { Authorization: `Bearer ${token}` }
-        }), 25000);
-        if (!res.ok) throw new Error(`Could not download Drive file (${res.status})`);
-        const blob = await res.blob();
-        const objUrl = URL.createObjectURL(blob);
-        const img = await new Promise((resolve, reject) => {
-          const im = new Image();
-          im.onload = () => { URL.revokeObjectURL(objUrl); resolve(im); };
-          im.onerror = (e) => { URL.revokeObjectURL(objUrl); reject(e); };
-          im.src = objUrl;
-        });
-        const prevPreset = state.prefs.defaultPreset;
-        const prevDate = state.prefs.dateStampEnabled;
-        state.prefs.defaultPreset = "NO_FILTER";
-        state.prefs.dateStampEnabled = false;
-        const processed = processCanvasFilm(img, img.naturalWidth || img.width || 1080, img.naturalHeight || img.height || 1440, false);
-        state.prefs.defaultPreset = prevPreset;
-        state.prefs.dateStampEnabled = prevDate;
-        await enqueueProcessedShot(processed);
-        setDriveStatus(`Uploaded "${file.name}" to the shared web roll!`);
-        showToast("Drive photo uploaded to web roll!");
-      } catch (err) {
-        setDriveStatus(err?.message || "Failed to upload Drive photo to web");
-      } finally {
-        if (btnEl) { btnEl.disabled = false; btnEl.textContent = t().driveToWebBtn; }
-      }
-    }
-
-    function renderDriveCloudSheet() {
-      const s = t();
-      const connected = Boolean(getActiveDriveToken());
-      $("driveConnBadge").textContent = connected ? s.driveConnected : s.driveDisconnected;
-      $("driveConnBadge").style.color = connected ? "var(--emerald)" : "var(--muted)";
-      $("driveConnectBtn").textContent = connected ? s.driveReconnectBtn : s.driveConnectBtn;
-      $("driveConnectedControls").classList.toggle("hidden", !connected);
-      $("driveImportSection").classList.toggle("hidden", !connected);
-      $("driveAutoBackupChk").checked = Boolean(state.driveAutoBackup);
-      const folderLink = state.driveLastFolderUrl;
-      $("driveOpenFolderBtn").classList.toggle("hidden", !folderLink);
-      if (folderLink) $("driveOpenFolderBtn").href = folderLink;
-      if (connected) renderDrivePhotosList();
-    }
-
-    function openDriveCloudSheet() {
-      setDriveStatus("");
-      renderDriveCloudSheet();
-      openSheet("driveCloudSheet");
-      if (getActiveDriveToken() && !state.driveImages.length) {
-        loadDrivePhotosForWebUpload();
       }
     }
 
@@ -3354,8 +2899,18 @@
       const isHost = Boolean(target.isHost);
       const btn = $("deleteEventConfirmBtn");
       const origLabel = btn.textContent;
+      state.pendingDeleteRoll = null;
       btn.disabled = true;
       btn.textContent = t().deletingBtn;
+
+      // Close confirmation & host sheets immediately so the dialog never hangs on screen
+      closeSheet("deleteEventModal");
+      closeSheet("hostConsoleSheet");
+      toggleHubTray(false);
+
+      const isActiveDeletedEvent =
+        normalizeCode(state.activeEvent?.eventCode || state.activeEvent?.id || "") === code;
+
       try {
         if (state.user && state.fbDb && state.fbMod) {
           const { collection, doc, getDoc, getDocs, query, where, limit, writeBatch, deleteDoc } = state.fbMod;
@@ -3401,12 +2956,12 @@
           delete state.localEvents[code];
           saveLocalEvents();
         }
-        const toDelete = state.localShots.filter((x) => x.eventCode === code);
+        const toDelete = state.localShots.filter((x) => normalizeCode(x.eventCode) === code);
         for (const sItem of toDelete) {
           await idbDeleteShot(sItem.photoId);
         }
-        state.localShots = state.localShots.filter((x) => x.eventCode !== code);
-        state.joinedEvents = state.joinedEvents.filter((x) => x.eventCode !== code);
+        state.localShots = state.localShots.filter((x) => normalizeCode(x.eventCode) !== code);
+        state.joinedEvents = state.joinedEvents.filter((x) => normalizeCode(x.eventCode || x.id) !== code);
         state.guestMembershipCache.forEach((k) => {
           if (k.endsWith(`_${code}`)) state.guestMembershipCache.delete(k);
         });
@@ -3415,11 +2970,7 @@
           updatePreferences({ lastEventCode: "" });
         }
 
-        closeSheet("deleteEventModal");
-        closeSheet("hostConsoleSheet");
-        state.pendingDeleteRoll = null;
-
-        if (state.activeEvent?.eventCode === code) {
+        if (isActiveDeletedEvent || normalizeCode(state.activeEvent?.eventCode || state.activeEvent?.id || "") === code) {
           exitEvent();
         } else {
           renderHub();
@@ -3430,6 +2981,8 @@
         console.error("Delete event roll failed:", err);
         showToast(formatFirestoreUserError(err, "Could not delete event roll"));
       } finally {
+        closeSheet("deleteEventModal");
+        closeSheet("hostConsoleSheet");
         btn.disabled = false;
         btn.textContent = origLabel;
       }
@@ -3903,10 +3456,17 @@
           });
         }
 
+        let sawEventDoc = Boolean(initialEventData);
         state.unsubEvent = onSnapshot(
           doc(state.fbDb, "events", code),
           (snap) => {
-            if (!snap.exists()) return;
+            if (!snap.exists()) {
+              if (sawEventDoc && normalizeCode(state.activeEvent?.eventCode || state.activeEvent?.id || "") === code) {
+                exitEvent();
+              }
+              return;
+            }
+            sawEventDoc = true;
             const prevDeveloping = isEventDeveloping();
             state.activeEvent = { id: snap.id, ...snap.data() };
             updateCameraHud();
@@ -3962,6 +3522,10 @@
       state.activeEvent = null;
       state.guestRoll = null;
       state.remotePhotos = [];
+      state.lightboxPhoto = null;
+      ["deleteEventModal", "hostConsoleSheet", "qrPassModal", "queueSheet", "appearanceSheet"].forEach(closeSheet);
+      $("lightbox")?.classList.remove("open");
+      $("eventCoverSplash")?.classList.remove("open");
       switchScreen("HUB");
     }
 
@@ -4520,7 +4084,6 @@
             if (state.activeEvent?.eventCode === shot.eventCode) {
               state.eventPhotoCount = Math.max(state.eventPhotoCount + 1, state.remotePhotos.length);
             }
-            autoBackupShotToDriveIfEnabled(shot);
           } catch (err) {
             shot.status = "FAILED";
             const errCode = String(err?.code || "");
@@ -5616,20 +5179,9 @@
       };
       $("toolRefreshBtn").onclick = () => { toggleHubTray(false); refreshGallery(); };
       $("toolQrBtn").onclick = () => { toggleHubTray(false); openQrPassModal(); };
-      $("toolDriveBtn").onclick = () => { toggleHubTray(false); openDriveCloudSheet(); };
       $("toolAppearanceBtn").onclick = () => { toggleHubTray(false); openSheet("appearanceSheet"); };
       $("toolViewCoverBtn").onclick = () => { toggleHubTray(false); openEventCoverSplash(); };
       $("toolHostConsoleBtn").onclick = () => { toggleHubTray(false); openHostConsole(); };
-
-      // Google Drive Cloud Sheet
-      $("driveCloseBtn").onclick = () => closeSheet("driveCloudSheet");
-      $("driveConnectBtn").onclick = connectGoogleDrivePermission;
-      $("driveAutoBackupChk").onchange = (e) => {
-        state.driveAutoBackup = Boolean(e.target.checked);
-        try { localStorage.setItem("snaproll_drive_autobackup", String(state.driveAutoBackup)); } catch (_) {}
-      };
-      $("driveBackupRollBtn").onclick = backupActiveRollToDrive;
-      $("driveRefreshPhotosBtn").onclick = loadDrivePhotosForWebUpload;
 
       // Appearance Sheet
       $("appearanceCloseBtn").onclick = () => closeSheet("appearanceSheet");
@@ -5745,7 +5297,7 @@
       $("lbDownloadBtn").onclick = () => { if (state.lightboxPhoto) exportPhotosList([state.lightboxPhoto], false); };
 
       // Close sheet on backdrop tap
-      ["hostCreateSheet", "appearanceSheet", "qrPassModal", "hostConsoleSheet", "deleteEventModal", "queueSheet", "driveCloudSheet"].forEach((id) => {
+      ["hostCreateSheet", "appearanceSheet", "qrPassModal", "hostConsoleSheet", "deleteEventModal", "queueSheet"].forEach((id) => {
         $(id).onclick = (e) => { if (e.target === $(id)) closeSheet(id); };
       });
 
