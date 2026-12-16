@@ -9,14 +9,29 @@
       "http://localhost:8080",
       "http://127.0.0.1:8080"
     ],
-    "method": ["GET", "HEAD", "OPTIONS"],
+    "method": ["GET", "HEAD", "OPTIONS", "POST", "PUT", "DELETE"],
     "maxAgeSeconds": 3600,
     "responseHeader": [
+      "Authorization",
       "Content-Type",
       "Content-Length",
+      "Content-Range",
       "ETag",
       "Cache-Control",
-      "x-goog-meta-*"
+      "x-goog-meta-*",
+      "X-Firebase-Storage-Version",
+      "X-Firebase-Storage-XSRF",
+      "X-Firebase-AppCheck",
+      "X-Firebase-GMPID",
+      "X-Goog-Upload-Command",
+      "X-Goog-Upload-Header-Content-Length",
+      "X-Goog-Upload-Header-Content-Type",
+      "X-Goog-Upload-Offset",
+      "X-Goog-Upload-Protocol",
+      "X-Goog-Upload-Status",
+      "X-Goog-Upload-URL",
+      "X-Goog-Upload-Chunk-Granularity",
+      "X-Goog-Upload-Control-URL"
     ]
   }
 ]

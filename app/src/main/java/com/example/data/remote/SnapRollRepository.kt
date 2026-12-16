@@ -816,15 +816,28 @@ class SnapRollRepository(
         } catch (e: TimeoutCancellationException) {
             Result.failure(IllegalStateException("Upload timed out — will retry automatically"))
         } catch (e: StorageException) {
-            val friendly = when (e.errorCode) {
-                StorageException.ERROR_NOT_AUTHENTICATED -> "Please sign in with Google to upload photos."
-                StorageException.ERROR_NOT_AUTHORIZED -> "Cloud Storage rules denied upload for this account."
-                StorageException.ERROR_OBJECT_NOT_FOUND,
-                StorageException.ERROR_BUCKET_NOT_FOUND -> "Cloud Storage bucket is not provisioned yet in Firebase Console."
-                StorageException.ERROR_QUOTA_EXCEEDED -> "Cloud Storage quota exceeded."
-                else -> e.localizedMessage ?: "Cloud Storage upload failed"
+            val bucketName = runCatching { storage.reference.bucket }.getOrDefault("unknown")
+            val httpCode = e.httpResultCode
+            val uidLog = auth.currentUser?.uid ?: "signed-out"
+            val causeMsg = e.cause?.message?.takeIf { it.isNotBlank() }
+            val friendly = when {
+                e.errorCode == StorageException.ERROR_NOT_AUTHENTICATED ->
+                    "Please sign in with Google to upload photos."
+                e.errorCode == StorageException.ERROR_NOT_AUTHORIZED || httpCode == 401 || httpCode == 403 ->
+                    "Cloud Storage permission denied (HTTP $httpCode, bucket: $bucketName)."
+                e.errorCode == StorageException.ERROR_OBJECT_NOT_FOUND ||
+                    e.errorCode == StorageException.ERROR_BUCKET_NOT_FOUND ||
+                    httpCode == 404 ->
+                    "Cloud Storage bucket not found (HTTP $httpCode, bucket: $bucketName). Enable Firebase Storage in Firebase Console."
+                e.errorCode == StorageException.ERROR_QUOTA_EXCEEDED ->
+                    "Cloud Storage quota exceeded."
+                else -> "${e.localizedMessage ?: "Cloud Storage upload failed"} [code=${e.errorCode}, http=$httpCode, bucket=$bucketName]"
             }
-            Log.e(TAG, "Cloud Storage upload error (${e.errorCode}): ${e.message}", e)
+            Log.e(
+                TAG,
+                "Cloud Storage upload error code=${e.errorCode} http=$httpCode bucket=$bucketName uid=$uidLog cause=${causeMsg ?: "none"} msg=${e.message}",
+                e
+            )
             Result.failure(IllegalStateException(friendly, e))
         } catch (e: CancellationException) {
             throw e

@@ -1222,11 +1222,15 @@
     <div class="sheet-panel">
       <div class="sheet-handle"></div>
       <div class="sheet-header">
-        <div>
+        <div style="min-width:0; flex:1;">
           <div class="sheet-title" id="queueSheetTitle">Offline Upload Queue</div>
           <div style="font-size:12.5px; color:var(--emerald); margin-top:2px;" id="queueConnSub">Connected · Auto-retrying</div>
+          <div style="font-size:11px; color:var(--muted); margin-top:2px; word-break:break-all;" class="mono" id="queueDiagSummary"></div>
         </div>
-        <button id="queueRetryBtn" class="pill-btn glass active" type="button">Retry</button>
+        <div style="display:flex; gap:6px; flex-shrink:0;">
+          <button id="queueCopyDiagBtn" class="pill-btn glass hidden" type="button" style="font-size:11px;">Copy Log</button>
+          <button id="queueRetryBtn" class="pill-btn glass active" type="button">Retry</button>
+        </div>
       </div>
       <div id="queueList" style="display:flex; flex-direction:column; gap:8px;"></div>
       <button id="queueCloseBtn" class="outline-btn" style="width:100%;" type="button">Done</button>
@@ -1282,15 +1286,45 @@
     // =========================================================================
     // 1. CONSTANTS, FIREBASE CONFIG, THEME PRESETS & I18N (EN + VI)
     // =========================================================================
+    function normalizeStorageBucketName(rawBucket, projectId = "") {
+      const cleaned = String(rawBucket || "")
+        .trim()
+        .replace(/^gs:\/\//i, "")
+        .replace(/^https?:\/\/storage\.googleapis\.com\//i, "")
+        .replace(/\/.*$/, "");
+      if (cleaned) return cleaned;
+      return projectId ? `${projectId}.firebasestorage.app` : "";
+    }
+
+    const RUNTIME_FB_OVERRIDE = (window.__SNAPROLL_FIREBASE_CONFIG__ && typeof window.__SNAPROLL_FIREBASE_CONFIG__ === "object")
+      ? window.__SNAPROLL_FIREBASE_CONFIG__
+      : {};
+
     const FIREBASE_WEB_CONFIG = {
-      apiKey: "AIzaSyA6Vk4nVRMyHP59EZlb4bwViDnWrI2pu2A",
-      authDomain: "gen-lang-client-0551619199.firebaseapp.com",
-      projectId: "gen-lang-client-0551619199",
-      storageBucket: "gen-lang-client-0551619199.firebasestorage.app",
-      messagingSenderId: "725767798132",
-      appId: "1:725767798132:web:snaproll0551619199"
+      apiKey: String(RUNTIME_FB_OVERRIDE.apiKey || "AIzaSyA6Vk4nVRMyHP59EZlb4bwViDnWrI2pu2A").trim(),
+      authDomain: String(RUNTIME_FB_OVERRIDE.authDomain || "gen-lang-client-0551619199.firebaseapp.com").trim(),
+      projectId: String(RUNTIME_FB_OVERRIDE.projectId || "gen-lang-client-0551619199").trim(),
+      storageBucket: normalizeStorageBucketName(
+        RUNTIME_FB_OVERRIDE.storageBucket || "gen-lang-client-0551619199.firebasestorage.app",
+        String(RUNTIME_FB_OVERRIDE.projectId || "gen-lang-client-0551619199").trim()
+      ),
+      messagingSenderId: String(RUNTIME_FB_OVERRIDE.messagingSenderId || "725767798132").trim(),
+      appId: String(RUNTIME_FB_OVERRIDE.appId || "1:725767798132:web:snaproll0551619199").trim()
     };
-    const FIRESTORE_DATABASE_ID = "ai-studio-android-snaproll-160a09fd-2d49-4683-b8ff-15a2cac3f265";
+    const FIRESTORE_DATABASE_ID = String(
+      RUNTIME_FB_OVERRIDE.firestoreDatabaseId || "ai-studio-android-snaproll-160a09fd-2d49-4683-b8ff-15a2cac3f265"
+    ).trim();
+
+    function getStorageBucketCandidates() {
+      const pid = FIREBASE_WEB_CONFIG.projectId;
+      const list = [
+        state.activeStorageBucket,
+        FIREBASE_WEB_CONFIG.storageBucket,
+        pid ? `${pid}.firebasestorage.app` : "",
+        pid ? `${pid}.appspot.com` : ""
+      ].map((b) => normalizeStorageBucketName(b, pid)).filter(Boolean);
+      return [...new Set(list)];
+    }
 
     const BG_PRESETS = [
       { id: "OBSIDIAN_RUBY", en: "Obsidian Ruby", vi: "Hắc Diện Hồng Ngọc", bgTop: "#16090D", bgBottom: "#070709", accent: "#E11D48", glow: "#FF2E54", hue: 348 },
@@ -1477,8 +1511,10 @@
         imageLoadFailed: "Unable to load photo",
         tapToRetry: "Retry",
         storageUnauthorized: "Cloud Storage permission denied. Sign in again or verify Storage rules.",
-        storageBucketMissing: "Firebase Cloud Storage is not enabled for this project yet.",
-        storageQuotaExceeded: "Cloud Storage quota reached. Check Firebase project billing/quota."
+        storageBucketMissing: "Cloud Storage bucket not found (HTTP 404). Enable Firebase Storage in Firebase Console for this project.",
+        storageQuotaExceeded: "Cloud Storage quota reached. Check Firebase project billing/quota.",
+        copyDiagBtn: "Copy Log",
+        diagCopied: "Upload error diagnostics copied"
       },
       vi: {
         authHeadline: "Chụp trọn đêm tiệc.\nRửa ảnh cùng nhau.",
@@ -1647,8 +1683,10 @@
         imageLoadFailed: "Không thể tải ảnh",
         tapToRetry: "Thử lại",
         storageUnauthorized: "Không có quyền Cloud Storage. Hãy đăng nhập lại hoặc kiểm tra Storage rules.",
-        storageBucketMissing: "Firebase Cloud Storage chưa được kích hoạt trên dự án này.",
-        storageQuotaExceeded: "Đã vượt hạn mức Cloud Storage của dự án Firebase."
+        storageBucketMissing: "Không tìm thấy bucket Cloud Storage (HTTP 404). Hãy bật Firebase Storage trong Firebase Console cho dự án này.",
+        storageQuotaExceeded: "Đã vượt hạn mức Cloud Storage của dự án Firebase.",
+        copyDiagBtn: "Chép log",
+        diagCopied: "Đã sao chép chi tiết lỗi tải lên"
       }
     };
 
@@ -1706,9 +1744,11 @@
       prefs: initialPrefs,
       // Auth & Firebase handles
       fbReady: false,
+      authReady: false,
       fbAuth: null,
       fbDb: null,
       fbStorage: null,
+      activeStorageBucket: FIREBASE_WEB_CONFIG.storageBucket,
       fbMod: null,
       user: null, // Firebase User or null
       guestMode: false,
@@ -1999,22 +2039,92 @@
       });
     }
 
-    function formatCloudActionError(err, fallbackMsg) {
-      const code = String(err?.code || "").toLowerCase();
+    function extractStorageErrorDetails(err, ctx = {}) {
+      const customData = err?.customData && typeof err.customData === "object" ? err.customData : null;
+      const rawServerResponse = err?.serverResponse ?? customData?.serverResponse ?? null;
+      let parsedServerError = null;
+      if (typeof rawServerResponse === "string" && rawServerResponse.trim().startsWith("{")) {
+        try { parsedServerError = JSON.parse(rawServerResponse); } catch (_) {}
+      } else if (rawServerResponse && typeof rawServerResponse === "object") {
+        parsedServerError = rawServerResponse;
+      }
+      const httpStatus = Number(
+        err?.status_ ||
+        err?.status ||
+        customData?.status ||
+        parsedServerError?.error?.code ||
+        0
+      ) || null;
+      const serverMessage =
+        parsedServerError?.error?.message ||
+        (typeof rawServerResponse === "string" ? rawServerResponse.trim() : "") ||
+        "";
+      const storageBucket = ctx.bucket || state.activeStorageBucket || state.fbStorage?.app?.options?.storageBucket || FIREBASE_WEB_CONFIG.storageBucket || "";
+      const authUser = state.fbAuth?.currentUser || state.user || null;
+      return {
+        code: String(err?.code || "unknown"),
+        message: String(err?.message || ""),
+        httpStatus,
+        serverResponse: rawServerResponse,
+        serverMessage: serverMessage || null,
+        customData,
+        storageBucket,
+        testedBuckets: Array.isArray(ctx.testedBuckets) ? ctx.testedBuckets : (storageBucket ? [storageBucket] : []),
+        storagePath: ctx.storagePath || null,
+        contentType: ctx.contentType || null,
+        byteSize: Number.isFinite(ctx.byteSize) ? ctx.byteSize : null,
+        authState: {
+          authReady: Boolean(state.authReady),
+          signedIn: Boolean(authUser),
+          uid: authUser?.uid || null,
+          email: authUser?.email || null,
+          providerIds: Array.isArray(authUser?.providerData) ? authUser.providerData.map((p) => p?.providerId).filter(Boolean) : [],
+          tokenReady: Boolean(ctx.tokenReady)
+        },
+        online: navigator.onLine
+      };
+    }
+
+    function formatStorageDiagLine(diag) {
+      if (!diag) return "";
+      const parts = [
+        `code=${diag.code || "unknown"}`,
+        `http=${diag.httpStatus ?? "none"}`,
+        `bucket=${diag.storageBucket || "unset"}`,
+        `auth=${diag.authState?.signedIn ? (diag.authState?.uid || "yes") : "signed-out"}`
+      ];
+      if (diag.serverMessage) parts.push(`server="${diag.serverMessage}"`);
+      return parts.join(" · ");
+    }
+
+    function formatCloudActionError(err, fallbackMsg, diag = null) {
+      const code = String(err?.code || diag?.code || "").toLowerCase();
+      const httpStatus = Number(diag?.httpStatus || err?.status_ || err?.status || 0);
+      const serverMsg = String(diag?.serverMessage || err?.serverResponse || err?.customData?.serverResponse || "");
+      const bucket = diag?.storageBucket || state.activeStorageBucket || FIREBASE_WEB_CONFIG.storageBucket;
+
       if (!navigator.onLine || code === "unavailable" || code === "failed-precondition" || code === "storage/retry-limit-exceeded") {
-        return t().networkUnavailable;
+        return `${t().networkUnavailable}${httpStatus ? ` (HTTP ${httpStatus})` : ""}`;
       }
-      if (code === "storage/unauthorized" || code === "storage/unauthenticated") {
-        return t().storageUnauthorized;
+      if (code === "storage/unauthorized" || code === "storage/unauthenticated" || httpStatus === 401 || httpStatus === 403) {
+        return `${t().storageUnauthorized}${httpStatus ? ` (HTTP ${httpStatus})` : ""}${serverMsg ? `: ${serverMsg}` : ""}`;
       }
-      if (code === "storage/bucket-not-found" || code === "storage/project-not-found") {
-        return t().storageBucketMissing;
+      if (
+        code === "storage/bucket-not-found" ||
+        code === "storage/project-not-found" ||
+        (code === "storage/unknown" && (httpStatus === 404 || /not found|no such bucket|does not exist/i.test(serverMsg)))
+      ) {
+        const tested = diag?.testedBuckets?.length ? diag.testedBuckets.join(", ") : bucket;
+        return `${t().storageBucketMissing} [HTTP ${httpStatus || 404}, bucket: ${tested}${serverMsg ? `, server: ${serverMsg}` : ""}]`;
       }
       if (code === "storage/quota-exceeded") {
         return t().storageQuotaExceeded;
       }
       if (code === "deadline-exceeded" || String(err?.message || "").toLowerCase().includes("timed out")) {
         return t().requestTimeout;
+      }
+      if (code.startsWith("storage/") && (httpStatus || serverMsg)) {
+        return `${err?.message || fallbackMsg} [HTTP ${httpStatus || "?"}, bucket: ${bucket}${serverMsg ? `, server: ${serverMsg}` : ""}]`;
       }
       return err?.message || fallbackMsg;
     }
@@ -2452,6 +2562,7 @@
       $("hostDeleteEventBtn").textContent = s.deleteEventAction;
       $("deleteEventCancelBtn").textContent = s.cancel;
       $("queueSheetTitle").textContent = s.queueTitle;
+      $("queueCopyDiagBtn").textContent = s.copyDiagBtn;
       $("queueRetryBtn").textContent = s.retry;
       $("queueCloseBtn").textContent = s.done;
       $("coverSplashTag").textContent = s.coverTag;
@@ -2514,6 +2625,9 @@
     // =========================================================================
     async function initFirebase() {
       try {
+        if (!FIREBASE_WEB_CONFIG.apiKey || !FIREBASE_WEB_CONFIG.projectId || !FIREBASE_WEB_CONFIG.storageBucket) {
+          throw new Error(`Invalid Firebase web config: projectId=${FIREBASE_WEB_CONFIG.projectId}, storageBucket=${FIREBASE_WEB_CONFIG.storageBucket}`);
+        }
         const [appMod, authMod, fsMod, storageMod] = await Promise.all([
           import("https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js"),
           import("https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js"),
@@ -2543,9 +2657,11 @@
             db = fsMod.getFirestore(app, FIRESTORE_DATABASE_ID);
           }
         }
+        const primaryBucket = normalizeStorageBucketName(FIREBASE_WEB_CONFIG.storageBucket, FIREBASE_WEB_CONFIG.projectId);
+        state.activeStorageBucket = primaryBucket;
         state.fbAuth = auth;
         state.fbDb = db;
-        state.fbStorage = storageMod.getStorage(app);
+        state.fbStorage = storageMod.getStorage(app, `gs://${primaryBucket}`);
         state.fbMod = { ...authMod, ...fsMod, ...storageMod };
         state.fbReady = true;
 
@@ -2554,7 +2670,13 @@
           if (e?.code) showAuthError(formatAuthError(e));
         });
 
-        authMod.onAuthStateChanged(auth, (user) => {
+        // Wait for Auth persistence hydration cleanly
+        const authReadyPromise = typeof auth.authStateReady === "function"
+          ? auth.authStateReady().then(() => { state.authReady = true; }).catch(() => { state.authReady = true; })
+          : Promise.resolve().then(() => { state.authReady = true; });
+
+        authMod.onAuthStateChanged(auth, async (user) => {
+          state.authReady = true;
           const prevUid = state.user?.uid || null;
           const nextUid = user?.uid || null;
           if (prevUid !== nextUid) {
@@ -2590,6 +2712,7 @@
               renderHub();
               applyTranslations();
             }
+            await authReadyPromise;
             flushUploadQueue();
           } else {
             stopUserCloudListeners();
@@ -4106,18 +4229,247 @@
       }, wait);
     }
 
+    async function normalizeBinaryInput(raw) {
+      if (!raw) return null;
+      if (raw instanceof Blob) {
+        const buf = await raw.arrayBuffer();
+        return new Uint8Array(buf);
+      }
+      if (raw instanceof ArrayBuffer) {
+        return new Uint8Array(raw);
+      }
+      if (ArrayBuffer.isView(raw)) {
+        return new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
+      }
+      if (typeof raw === "string" && raw.trim()) {
+        if (raw.startsWith("blob:")) {
+          const res = await fetch(raw);
+          return new Uint8Array(await res.arrayBuffer());
+        }
+        return base64ToUint8Array(raw);
+      }
+      return null;
+    }
+
+    function detectImageMimeFromBytes(bytes, fallbackMime = "image/jpeg") {
+      if (isWebpBytes(bytes)) return "image/webp";
+      if (bytes && bytes.length >= 3 && bytes[0] === 0xFF && bytes[1] === 0xD8 && bytes[2] === 0xFF) return "image/jpeg";
+      return String(fallbackMime || "").toLowerCase().includes("webp") ? "image/webp" : "image/jpeg";
+    }
+
+    async function recompressBytesToBudget(bytes, fallbackMime, maxEdge, maxBytes) {
+      const srcMime = detectImageMimeFromBytes(bytes, fallbackMime);
+      const srcBlob = new Blob([bytes], { type: srcMime });
+      const objUrl = URL.createObjectURL(srcBlob);
+      try {
+        const img = await new Promise((resolve, reject) => {
+          const im = new Image();
+          im.onload = () => resolve(im);
+          im.onerror = (e) => reject(e);
+          im.src = objUrl;
+        });
+        const scale = Math.min(1, maxEdge / Math.max(img.width || 1, img.height || 1));
+        const w = Math.max(64, Math.round((img.width || maxEdge) * scale));
+        const h = Math.max(64, Math.round((img.height || maxEdge) * scale));
+        const c = document.createElement("canvas");
+        c.width = w;
+        c.height = h;
+        const ctx = c.getContext("2d");
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = "high";
+        ctx.drawImage(img, 0, 0, w, h);
+        const preferredMime = detectWebpSupport() ? "image/webp" : "image/jpeg";
+        const encoded = await encodeCanvasUnderBudget(c, preferredMime, maxBytes, 0.82, 0.36);
+        if (!encoded?.blob || encoded.blob.size === 0) throw new Error("Image recompression returned empty blob");
+        const outBytes = await blobToUint8Array(encoded.blob);
+        return {
+          bytes: outBytes,
+          blob: encoded.blob,
+          mimeType: detectImageMimeFromBytes(outBytes, encoded.mimeType),
+          width: encoded.width,
+          height: encoded.height
+        };
+      } finally {
+        try { URL.revokeObjectURL(objUrl); } catch (_) {}
+      }
+    }
+
+    function makeUploadFile(bytes, fileName, mimeType) {
+      const blob = new Blob([bytes], { type: mimeType });
+      try {
+        if (typeof File === "function") {
+          return new File([blob], fileName, { type: mimeType, lastModified: Date.now() });
+        }
+      } catch (_) {}
+      return blob;
+    }
+
     async function extractShotBytes(shot) {
-      let thumbBytes = null;
-      if (shot.thumbBlob instanceof Blob) thumbBytes = await blobToUint8Array(shot.thumbBlob);
-      else if (shot.thumbBase64) thumbBytes = base64ToUint8Array(shot.thumbBase64);
+      let fullBytes = await normalizeBinaryInput(shot.fullBlob || shot.fullBase64);
+      let thumbBytes = await normalizeBinaryInput(shot.thumbBlob || shot.thumbBase64);
 
-      let fullBytes = null;
-      if (shot.fullBlob instanceof Blob) fullBytes = await blobToUint8Array(shot.fullBlob);
-      else if (shot.fullBase64) fullBytes = base64ToUint8Array(shot.fullBase64);
+      if (!fullBytes && thumbBytes) fullBytes = thumbBytes;
+      if (!fullBytes || fullBytes.byteLength === 0) {
+        throw Object.assign(new Error("Missing image payload"), { code: "snaproll/missing-payload" });
+      }
 
-      const detectedMime = shot.mimeType || (isWebpBytes(fullBytes) ? "image/webp" : "image/jpeg");
-      const safeMime = detectedMime === "image/webp" ? "image/webp" : "image/jpeg";
-      return { thumbBytes, fullBytes, mimeType: safeMime };
+      let safeMime = detectImageMimeFromBytes(fullBytes, shot.mimeType);
+      let safeW = Number(shot.width) || 960;
+      let safeH = Number(shot.height) || 1280;
+
+      // Guarantee full image fits <= 500 KB (<= 460 KB target) & <= 1280px before upload
+      if (fullBytes.byteLength > 495000 || Math.max(safeW, safeH) > 1280) {
+        const reFull = await recompressBytesToBudget(fullBytes, safeMime, 1280, 460000);
+        fullBytes = reFull.bytes;
+        safeMime = reFull.mimeType;
+        safeW = reFull.width;
+        safeH = reFull.height;
+        shot.fullBlob = reFull.blob;
+        shot.fullBase64 = "";
+        shot.width = safeW;
+        shot.height = safeH;
+        shot.mimeType = safeMime;
+        shot.byteSize = fullBytes.byteLength;
+      }
+
+      // Generate or recompress thumbnail if missing or oversized (> 90 KB)
+      if (!thumbBytes || thumbBytes.byteLength === 0 || thumbBytes.byteLength > 95000) {
+        const reThumb = await recompressBytesToBudget(thumbBytes && thumbBytes.byteLength ? thumbBytes : fullBytes, safeMime, 380, 55000);
+        thumbBytes = reThumb.bytes;
+        shot.thumbBlob = reThumb.blob;
+        shot.thumbBase64 = "";
+      }
+
+      // Ensure thumb and full match magic-byte content type and valid extensions
+      const ext = mimeToExtension(safeMime);
+      const thumbMime = detectImageMimeFromBytes(thumbBytes, safeMime);
+      if (thumbMime !== safeMime) {
+        const reThumbAligned = await recompressBytesToBudget(thumbBytes, safeMime, 380, 55000);
+        thumbBytes = reThumbAligned.bytes;
+        shot.thumbBlob = reThumbAligned.blob;
+      }
+
+      const thumbFile = makeUploadFile(thumbBytes, `${shot.photoId}_thumb.${ext}`, safeMime);
+      const fullFile = makeUploadFile(fullBytes, `${shot.photoId}_full.${ext}`, safeMime);
+
+      return {
+        thumbBytes,
+        fullBytes,
+        thumbFile,
+        fullFile,
+        mimeType: safeMime,
+        ext,
+        width: safeW,
+        height: safeH
+      };
+    }
+
+    function getStorageInstanceForBucket(bucketName) {
+      const clean = normalizeStorageBucketName(bucketName, FIREBASE_WEB_CONFIG.projectId);
+      if (!state.fbAuth?.app || !state.fbMod?.getStorage) return state.fbStorage;
+      if (state.fbStorage && normalizeStorageBucketName(state.fbStorage.app?.options?.storageBucket, FIREBASE_WEB_CONFIG.projectId) === clean && clean === state.activeStorageBucket) {
+        return state.fbStorage;
+      }
+      return state.fbMod.getStorage(state.fbAuth.app, `gs://${clean}`);
+    }
+
+    async function waitForUploadReadiness(forceTokenRefresh = false) {
+      if (!state.fbReady || !state.fbAuth || !state.fbDb || !state.fbStorage || !state.fbMod) {
+        throw Object.assign(new Error("Firebase SDK is still initializing"), { code: "snaproll/firebase-not-ready" });
+      }
+      if (typeof state.fbAuth.authStateReady === "function") {
+        await withTimeout(state.fbAuth.authStateReady(), 10000, "Firebase Auth initialization timed out");
+      }
+      state.authReady = true;
+      const currentUser = state.fbAuth.currentUser || state.user;
+      if (!currentUser?.uid) {
+        throw Object.assign(new Error("Google Sign-In required before uploading to Cloud Storage"), { code: "storage/unauthenticated" });
+      }
+      let tokenReady = false;
+      try {
+        const token = await withTimeout(currentUser.getIdToken(Boolean(forceTokenRefresh)), 10000, "Auth token refresh timed out");
+        tokenReady = Boolean(token);
+      } catch (tokErr) {
+        console.warn("[SnapRoll UploadQueue] getIdToken check warning:", tokErr);
+      }
+      return { uid: currentUser.uid, tokenReady };
+    }
+
+    async function uploadShotToStorageWithFallback(uid, shot, thumbFile, fullFile, safeMime, ext, tokenReady) {
+      const { ref: sRef, uploadBytes, getDownloadURL } = state.fbMod;
+      const thumbPath = `users/${uid}/events/${shot.eventCode}/${shot.photoId}_thumb.${ext}`;
+      const fullPath = `users/${uid}/events/${shot.eventCode}/${shot.photoId}_full.${ext}`;
+      const meta = {
+        contentType: safeMime,
+        cacheControl: "public,max-age=31536000,immutable",
+        customMetadata: {
+          eventCode: shot.eventCode,
+          photoId: shot.photoId,
+          guestUid: uid
+        }
+      };
+
+      const buckets = getStorageBucketCandidates();
+      const testedBuckets = [];
+      let lastErr = null;
+      let lastDiag = null;
+
+      for (let i = 0; i < buckets.length; i++) {
+        const bucket = buckets[i];
+        testedBuckets.push(bucket);
+        const storageInst = getStorageInstanceForBucket(bucket);
+        const thumbRef = sRef(storageInst, thumbPath);
+        const fullRef = sRef(storageInst, fullPath);
+
+        try {
+          await withTimeout(
+            Promise.all([
+              uploadBytes(thumbRef, thumbFile, meta),
+              uploadBytes(fullRef, fullFile, meta)
+            ]),
+            30000,
+            t().requestTimeout
+          );
+          const [thumbUrl, fullUrl] = await withTimeout(
+            Promise.all([getDownloadURL(thumbRef), getDownloadURL(fullRef)]),
+            15000,
+            t().requestTimeout
+          );
+          if (bucket !== state.activeStorageBucket) {
+            state.activeStorageBucket = bucket;
+            state.fbStorage = storageInst;
+          }
+          return { thumbUrl, fullUrl, fullPath, bucket };
+        } catch (err) {
+          const diag = extractStorageErrorDetails(err, {
+            bucket,
+            testedBuckets: [...testedBuckets],
+            storagePath: fullPath,
+            contentType: safeMime,
+            byteSize: fullFile.size,
+            tokenReady
+          });
+          console.error(`[SnapRoll UploadQueue] Storage attempt failed on bucket "${bucket}"`, diag, err);
+          lastErr = err;
+          lastDiag = diag;
+
+          const isBucket404 =
+            diag.code === "storage/bucket-not-found" ||
+            diag.code === "storage/project-not-found" ||
+            diag.httpStatus === 404 ||
+            /not found|no such bucket/i.test(String(diag.serverMessage || ""));
+
+          if (!isBucket404 || i === buckets.length - 1) {
+            err.__snaprollDiag = diag;
+            throw err;
+          }
+        }
+      }
+      if (lastErr) {
+        if (lastDiag) lastErr.__snaprollDiag = lastDiag;
+        throw lastErr;
+      }
+      throw new Error("No Cloud Storage bucket configured");
     }
 
     async function flushUploadQueue(forceImmediate = false) {
@@ -4168,15 +4520,17 @@
                   })
                 });
                 const data = await res.json().catch(() => ({}));
-                if (!res.ok || !data.ok) throw new Error(data.error || "LAN upload failed");
+                if (!res.ok || !data.ok) throw new Error(data.error || `LAN upload failed (HTTP ${res.status})`);
                 shot.status = "UPLOADED";
                 shot.lastError = "";
+                shot.lastErrorDetails = "";
                 shot.retryCount = 0;
                 shot.nextRetryAt = 0;
                 await idbPutShot(shot);
               } catch (err) {
                 shot.status = "FAILED";
                 shot.lastError = err?.message || "LAN upload failed";
+                shot.lastErrorDetails = `LAN bridge error: ${shot.lastError}`;
                 shot.retryCount = Number(shot.retryCount || 0) + 1;
                 if (shot.retryCount < MAX_AUTO_RETRIES) {
                   const backoff = Math.min(30000, 1200 * Math.pow(2, shot.retryCount - 1)) + Math.floor(Math.random() * 1500);
@@ -4192,8 +4546,17 @@
             continue;
           }
 
-          if (!navigator.onLine || !state.user || !state.fbDb || !state.fbStorage || !state.fbMod) continue;
-          const uid = state.user.uid;
+          if (!navigator.onLine || !state.user || !state.fbReady || !state.fbDb || !state.fbStorage || !state.fbMod) continue;
+
+          let readiness;
+          try {
+            readiness = await waitForUploadReadiness(forceImmediate);
+          } catch (readyErr) {
+            console.warn("[SnapRoll UploadQueue] Waiting for Auth/Storage readiness:", readyErr);
+            continue;
+          }
+
+          const uid = readiness.uid;
           for (const sh of state.localShots) {
             if (sh.status !== "UPLOADED" && (sh.guestUid === "local_guest" || !sh.guestUid)) {
               sh.guestUid = uid;
@@ -4213,11 +4576,17 @@
             continue;
           }
 
-          const { doc, getDoc, setDoc, writeBatch, serverTimestamp, increment, ref: sRef, uploadBytes, getDownloadURL } = state.fbMod;
+          const { doc, getDoc, setDoc, writeBatch, serverTimestamp, increment } = state.fbMod;
 
           const uploadOneShot = async (shot) => {
             if (shot.guestUid !== uid) return;
+            let activeStoragePath = "";
+            let activeMime = shot.mimeType || "image/webp";
+            let activeSize = Number(shot.byteSize || 0);
             try {
+              shot.status = "UPLOADING";
+              if ($("queueSheet").classList.contains("open")) renderQueueSheet();
+
               const evRef = doc(state.fbDb, "events", shot.eventCode);
               const photoRef = doc(state.fbDb, "events", shot.eventCode, "photos", shot.photoId);
               const payloadRef = doc(state.fbDb, "events", shot.eventCode, "photoPayloads", shot.photoId);
@@ -4267,35 +4636,27 @@
               }
 
               if (!existingData) {
-                const { thumbBytes, fullBytes, mimeType } = await extractShotBytes(shot);
-                if (!thumbBytes || !fullBytes) throw new Error("Missing image payload");
+                const { thumbBytes, fullBytes, thumbFile, fullFile, mimeType, ext, width, height } = await extractShotBytes(shot);
+                activeMime = mimeType;
+                activeSize = fullBytes.byteLength;
+                activeStoragePath = `users/${uid}/events/${shot.eventCode}/${shot.photoId}_full.${ext}`;
                 if (fullBytes.byteLength > 512000 || thumbBytes.byteLength > 512000) {
-                  throw new Error("Compressed image exceeds 500 KB limit");
+                  throw Object.assign(new Error(`Compressed image exceeds 500 KB limit (${Math.round(fullBytes.byteLength / 1024)} KB)`), { code: "snaproll/payload-too-large" });
                 }
-                const ext = mimeToExtension(mimeType);
-                const thumbPath = `users/${uid}/events/${shot.eventCode}/${shot.photoId}_thumb.${ext}`;
-                const fullPath = `users/${uid}/events/${shot.eventCode}/${shot.photoId}_full.${ext}`;
-                const meta = { contentType: mimeType, cacheControl: "public,max-age=31536000,immutable" };
 
-                const thumbRef = sRef(state.fbStorage, thumbPath);
-                const fullRef = sRef(state.fbStorage, fullPath);
-                await withTimeout(
-                  Promise.all([
-                    uploadBytes(thumbRef, thumbBytes, meta),
-                    uploadBytes(fullRef, fullBytes, meta)
-                  ]),
-                  30000,
-                  t().requestTimeout
-                );
-                const [thumbUrl, fullUrl] = await withTimeout(
-                  Promise.all([getDownloadURL(thumbRef), getDownloadURL(fullRef)]),
-                  15000,
-                  t().requestTimeout
+                const { thumbUrl, fullUrl, fullPath } = await uploadShotToStorageWithFallback(
+                  uid,
+                  shot,
+                  thumbFile,
+                  fullFile,
+                  mimeType,
+                  ext,
+                  readiness.tokenReady
                 );
 
                 const safePreset = FILM_PRESETS.some((p) => p.id === shot.preset) ? shot.preset : "RUBY_NOIR";
-                const safeW = Math.max(64, Math.min(4096, Number(shot.width) || 960));
-                const safeH = Math.max(64, Math.min(4096, Number(shot.height) || 1280));
+                const safeW = Math.max(64, Math.min(4096, Number(width) || 960));
+                const safeH = Math.max(64, Math.min(4096, Number(height) || 1280));
                 const safeBytes = fullBytes.byteLength;
                 const safeShotNum = Math.max(1, Math.min(100, Number(shot.shotNumber) || 1));
 
@@ -4388,6 +4749,7 @@
               }
               shot.status = "UPLOADED";
               shot.lastError = "";
+              shot.lastErrorDetails = "";
               shot.retryCount = 0;
               shot.nextRetryAt = 0;
               await idbPutShot(shot);
@@ -4395,14 +4757,37 @@
                 state.eventPhotoCount = Math.max(state.eventPhotoCount + 1, state.remotePhotos.length);
               }
             } catch (err) {
+              const diag = err?.__snaprollDiag || extractStorageErrorDetails(err, {
+                bucket: state.activeStorageBucket,
+                storagePath: activeStoragePath,
+                contentType: activeMime,
+                byteSize: activeSize,
+                tokenReady: readiness.tokenReady
+              });
+              console.error("[SnapRoll UploadQueue] Upload failed for shot", shot.photoId, diag, err);
+
               shot.status = "FAILED";
-              const errCode = String(err?.code || "");
-              const errMsg = formatCloudActionError(err, "Upload retry pending");
+              const errCode = String(diag.code || err?.code || "").toLowerCase();
+              const errMsg = formatCloudActionError(err, "Upload retry pending", diag);
               shot.lastError = errMsg;
-              if (errCode === "permission-denied") {
+              shot.lastErrorDetails = JSON.stringify(diag, null, 2);
+
+              if (errCode === "permission-denied" || errCode === "storage/unauthorized") {
                 state.guestMembershipCache.delete(`${uid}_${shot.eventCode}`);
               }
-              const isPermanent = errCode === "not-found" || /no longer exists|not found/i.test(String(err?.message || ""));
+
+              const isBucket404 =
+                errCode === "storage/bucket-not-found" ||
+                errCode === "storage/project-not-found" ||
+                (errCode === "storage/unknown" && (diag.httpStatus === 404 || /not found|no such bucket/i.test(String(diag.serverMessage || ""))));
+              const isPermanent =
+                errCode === "not-found" ||
+                errCode === "snaproll/missing-payload" ||
+                errCode === "snaproll/payload-too-large" ||
+                errCode === "storage/quota-exceeded" ||
+                isBucket404 ||
+                /no longer exists/i.test(String(err?.message || ""));
+
               shot.retryCount = isPermanent ? MAX_AUTO_RETRIES : (Number(shot.retryCount || 0) + 1);
               if (!isPermanent && shot.retryCount < MAX_AUTO_RETRIES) {
                 const backoff = Math.min(30000, 1200 * Math.pow(2, shot.retryCount - 1)) + Math.floor(Math.random() * 1800);
@@ -4412,7 +4797,7 @@
                 shot.nextRetryAt = 0;
               }
               await idbPutShot(shot);
-              if (shot.retryCount <= 2) showToast(shot.lastError);
+              if (shot.retryCount <= 2 || isBucket404) showToast(shot.lastError);
             }
           };
 
@@ -5385,8 +5770,15 @@
       const s = t();
       $("queueConnSub").textContent = navigator.onLine ? s.queueConn : s.queueOff;
       $("queueConnSub").style.color = navigator.onLine ? "var(--emerald)" : "var(--amber)";
+      const bucket = state.activeStorageBucket || FIREBASE_WEB_CONFIG.storageBucket || "unset";
+      const authDesc = state.user?.uid ? `uid:${state.user.uid.slice(0, 8)}…` : (state.lanMode ? "lan" : "signed-out");
+      $("queueDiagSummary").textContent = `bucket: ${bucket} · auth: ${authDesc}`;
+
       const code = state.activeEvent?.eventCode;
       const pending = getScopedLocalShots(code).filter((x) => x.status !== "UPLOADED");
+      const failedWithDiag = pending.filter((x) => x.status === "FAILED" && (x.lastErrorDetails || x.lastError));
+      $("queueCopyDiagBtn").classList.toggle("hidden", failedWithDiag.length === 0);
+
       const list = $("queueList");
       list.textContent = "";
       if (!pending.length) {
@@ -5400,6 +5792,7 @@
       for (const sh of pending.slice(0, 12)) {
         const row = document.createElement("div");
         row.className = "mod-row";
+        row.style.alignItems = "flex-start";
         const img = document.createElement("img");
         img.className = "mod-thumb";
         img.src = resolvePhotoThumbSrc(sh);
@@ -5412,10 +5805,24 @@
         top.style.cssText = "font-size:14px; font-weight:700;";
         top.textContent = `#${Number(sh.shotNumber || 1)} · ${sh.preset || "RUBY_NOIR"}`;
         const sub = document.createElement("div");
-        sub.style.cssText = `font-size:12px; color:${sh.status === "FAILED" ? "var(--crimson)" : "var(--muted)"};`;
+        sub.style.cssText = `font-size:12px; line-height:1.35; word-break:break-word; color:${sh.status === "FAILED" ? "var(--crimson)" : "var(--muted)"};`;
         sub.textContent = sh.lastError || sh.status;
         meta.appendChild(top);
         meta.appendChild(sub);
+
+        if (sh.status === "FAILED" && sh.lastErrorDetails) {
+          try {
+            const parsed = JSON.parse(sh.lastErrorDetails);
+            const diagLine = document.createElement("div");
+            diagLine.className = "mono";
+            diagLine.style.cssText = "font-size:10.5px; color:var(--muted); margin-top:4px; word-break:break-all; opacity:0.9;";
+            diagLine.textContent = formatStorageDiagLine(parsed);
+            meta.appendChild(diagLine);
+          } catch (_) {}
+        }
+
+        const rightCol = document.createElement("div");
+        rightCol.style.cssText = "display:flex; align-items:center; gap:6px; flex-shrink:0;";
 
         const badge = document.createElement("span");
         badge.className = "mono";
@@ -5437,10 +5844,12 @@
           if (state.screen === "GALLERY") scheduleRenderGallery();
         };
 
+        rightCol.appendChild(badge);
+        rightCol.appendChild(delBtn);
+
         row.appendChild(img);
         row.appendChild(meta);
-        row.appendChild(badge);
-        row.appendChild(delBtn);
+        row.appendChild(rightCol);
         frag.appendChild(row);
       }
       list.appendChild(frag);
@@ -5774,6 +6183,27 @@
 
       // Queue Sheet & Cover Splash & Lightbox
       $("queueCloseBtn").onclick = () => closeSheet("queueSheet");
+      $("queueCopyDiagBtn").onclick = () => {
+        const code = state.activeEvent?.eventCode;
+        const failed = getScopedLocalShots(code).filter((x) => x.status === "FAILED");
+        const report = failed.map((x) => ({
+          photoId: x.photoId,
+          eventCode: x.eventCode,
+          lastError: x.lastError,
+          details: (() => { try { return JSON.parse(x.lastErrorDetails || "{}"); } catch (_) { return x.lastErrorDetails || null; } })()
+        }));
+        const payloadText = JSON.stringify({
+          origin: window.location.origin,
+          storageBucket: state.activeStorageBucket || FIREBASE_WEB_CONFIG.storageBucket,
+          authReady: state.authReady,
+          uid: state.user?.uid || null,
+          failedShots: report
+        }, null, 2);
+        navigator.clipboard?.writeText(payloadText).then(() => showToast(t().diagCopied)).catch(() => {
+          console.log("[SnapRoll Diagnostics]", payloadText);
+          showToast(t().diagCopied);
+        });
+      };
       $("queueRetryBtn").onclick = () => { flushUploadQueue(true); renderQueueSheet(); };
       $("coverSplashStartBtn").onclick = () => $("eventCoverSplash").classList.remove("open");
       $("lbCloseBtn").onclick = () => { $("lightbox").classList.remove("open"); state.lightboxPhoto = null; };
