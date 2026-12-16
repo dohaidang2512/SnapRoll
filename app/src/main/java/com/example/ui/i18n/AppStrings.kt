@@ -192,7 +192,14 @@ data class AppStrings(
     val removeEventGuestTitle: String,
     val removeEventGuestBody: (String, String) -> String,
     val deleteEventDangerSection: String,
-    val cancelButton: String
+    val cancelButton: String,
+    // Unlimited Event Rolls Hub
+    val unlimitedRollsTag: (Int) -> String,
+    val filterAllRolls: (Int) -> String,
+    val filterHostedRolls: (Int) -> String,
+    val filterJoinedRolls: (Int) -> String,
+    val searchRollsPlaceholder: String,
+    val noMatchingRolls: String
 )
 
 val EnglishStrings = AppStrings(
@@ -368,7 +375,13 @@ val EnglishStrings = AppStrings(
     removeEventGuestTitle = "Remove Event Roll?",
     removeEventGuestBody = { title, code -> "Remove \"$title\" ($code) from your Event Rolls list? You can always rejoin later using the code." },
     deleteEventDangerSection = "Danger Zone",
-    cancelButton = "Cancel"
+    cancelButton = "Cancel",
+    unlimitedRollsTag = { n -> "UNLIMITED · $n" },
+    filterAllRolls = { n -> "All ($n)" },
+    filterHostedRolls = { n -> "Hosted ($n)" },
+    filterJoinedRolls = { n -> "Joined ($n)" },
+    searchRollsPlaceholder = "Search by title or event code…",
+    noMatchingRolls = "No event rolls match your filter or search."
 )
 
 val VietnameseStrings = AppStrings(
@@ -544,7 +557,13 @@ val VietnameseStrings = AppStrings(
     removeEventGuestTitle = "Gỡ cuộn sự kiện?",
     removeEventGuestBody = { title, code -> "Gỡ \"$title\" ($code) khỏi danh sách của bạn? Bạn vẫn có thể tham gia lại bằng mã sự kiện nếu còn mở." },
     deleteEventDangerSection = "Vùng nguy hiểm",
-    cancelButton = "Huỷ"
+    cancelButton = "Huỷ",
+    unlimitedRollsTag = { n -> "KHÔNG GIỚI HẠN · $n" },
+    filterAllRolls = { n -> "Tất cả ($n)" },
+    filterHostedRolls = { n -> "Tự tạo ($n)" },
+    filterJoinedRolls = { n -> "Đã tham gia ($n)" },
+    searchRollsPlaceholder = "Tìm theo tên sự kiện hoặc mã…",
+    noMatchingRolls = "Không tìm thấy cuộn phim nào khớp bộ lọc."
 )
 
 fun stringsFor(language: AppLanguage): AppStrings = when (language) {

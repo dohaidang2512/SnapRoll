@@ -490,10 +490,17 @@ fun EventPassQrDialog(
     val encodedAccent = Uri.encode(accentHex)
     val querySuffix = "/?code=${event.eventCode}&lang=${strings.language.code}&accent=$encodedAccent"
 
+    val safePublicBase = editablePublicUrl.trim().trimEnd('/').let { candidate ->
+        if (candidate.startsWith("https://", ignoreCase = true) || candidate.startsWith("http://", ignoreCase = true)) {
+            candidate
+        } else {
+            "https://snaproll-five.vercel.app"
+        }
+    }
     val activeWebUrl = if (!usePublicUrl && !localWebServerUrl.isNullOrBlank()) {
         "${localWebServerUrl.trimEnd('/')}$querySuffix"
     } else {
-        "${editablePublicUrl.trim().trimEnd('/').ifBlank { "https://gen-lang-client-0551619199.web.app" }}$querySuffix"
+        "$safePublicBase$querySuffix"
     }
 
     val shareLinkText = "${event.title} — SnapRoll Web Camera (No App Download): $activeWebUrl (Code: ${event.eventCode})"
@@ -657,9 +664,13 @@ fun EventPassQrDialog(
                 // Open Web Camera in Browser button
                 OutlinedButton(
                     onClick = {
-                        runCatching {
-                            val browserIntent = Intent(Intent.ACTION_VIEW, Uri.parse(activeWebUrl))
-                            context.startActivity(browserIntent)
+                        val parsed = Uri.parse(activeWebUrl)
+                        val scheme = parsed.scheme?.lowercase()
+                        if (scheme == "https" || scheme == "http") {
+                            runCatching {
+                                val browserIntent = Intent(Intent.ACTION_VIEW, parsed)
+                                context.startActivity(browserIntent)
+                            }
                         }
                     },
                     modifier = Modifier
@@ -859,8 +870,13 @@ fun HostConsoleBottomSheet(
                                 style = MaterialTheme.typography.headlineMedium,
                                 color = PureFrost
                             )
+                            val resolvedTotalFrames = maxOf(
+                                event.totalPhotosCount,
+                                state.totalPhotosCount,
+                                state.moderationPhotos.size.toLong()
+                            )
                             Text(
-                                text = strings.hostMetrics(event.eventCode, state.guestCount, event.totalPhotosCount),
+                                text = strings.hostMetrics(event.eventCode, state.guestCount, resolvedTotalFrames),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = SilverMist
                             )

@@ -238,7 +238,23 @@
     .hub-btn-row { display: flex; gap: 10px; }
     .section-row { display: flex; align-items: center; justify-content: space-between; padding: 4px 2px 0; }
     .section-title { font-size: 18px; font-weight: 700; }
-    .section-tag { font-size: 11px; font-weight: 700; letter-spacing: 0.8px; color: var(--muted); }
+    .section-tag { font-size: 11px; font-weight: 700; letter-spacing: 0.8px; color: var(--accent-glow); }
+    .hub-controls-stack { display: flex; flex-direction: column; gap: 10px; }
+    .hub-filter-row { display: flex; gap: 8px; }
+    .hub-filter-row .pill-btn { flex: 1; font-size: 12px; padding: 0 10px; min-height: 40px; }
+    .hub-search-wrap { position: relative; display: flex; align-items: center; }
+    .hub-search-input {
+      width: 100%; height: 44px; padding: 0 38px 0 38px; border-radius: 15px;
+      background: rgba(18, 18, 25, 0.78); color: var(--text); font-size: 14px;
+      border: 1px solid var(--chrome); outline: none;
+    }
+    .hub-search-input:focus { border-color: var(--accent-glow); }
+    .hub-search-ic { position: absolute; left: 13px; color: var(--muted); pointer-events: none; }
+    .hub-search-clear {
+      position: absolute; right: 6px; width: 32px; height: 32px; border-radius: 999px;
+      border: none; background: transparent; color: var(--muted); cursor: pointer;
+      display: inline-flex; align-items: center; justify-content: center;
+    }
     .events-list { display: flex; flex-direction: column; gap: 12px; }
     .event-pass-card {
       border-radius: 22px; padding: 16px 18px; cursor: pointer;
@@ -731,10 +747,25 @@
       </div>
     </div>
 
-    <!-- Your Event Rolls Section -->
+    <!-- Your Event Rolls Section (Unlimited Hosted & Joined) -->
     <div class="section-row">
       <span class="section-title" id="yourRollsTitle">Your Event Rolls</span>
-      <span class="section-tag mono" id="archiveTag">35MM ARCHIVE</span>
+      <span class="section-tag mono" id="archiveTag">UNLIMITED · 0</span>
+    </div>
+
+    <div id="hubRollsControls" class="hub-controls-stack hidden">
+      <div class="hub-filter-row">
+        <button id="hubFilterAllBtn" class="pill-btn glass active" type="button">All (0)</button>
+        <button id="hubFilterHostedBtn" class="pill-btn glass" type="button">Hosted (0)</button>
+        <button id="hubFilterJoinedBtn" class="pill-btn glass" type="button">Joined (0)</button>
+      </div>
+      <div id="hubSearchWrap" class="hub-search-wrap hidden">
+        <svg class="ic ic-sm hub-search-ic" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+        <input id="hubSearchInput" class="hub-search-input" type="search" maxlength="40" placeholder="Search by title or event code…" autocomplete="off" />
+        <button id="hubSearchClearBtn" class="hub-search-clear hidden" type="button" aria-label="Clear search">
+          <svg class="ic ic-sm" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
     </div>
 
     <div id="hubEventsList" class="events-list"></div>
@@ -1380,7 +1411,16 @@
         dangerHint: "Permanently delete this event roll and all shared photos for everyone.",
         deletedRollToast: (c) => `Deleted event roll ${c}`,
         removedRollToast: (c) => `Removed event roll ${c}`,
-        cancel: "Cancel"
+        cancel: "Cancel",
+        unlimitedTag: (n) => `UNLIMITED · ${n}`,
+        filterAll: (n) => `All (${n})`,
+        filterHosted: (n) => `Hosted (${n})`,
+        filterJoined: (n) => `Joined (${n})`,
+        searchRollsPlaceholder: "Search by title or event code…",
+        noMatchingRolls: "No event rolls match your filter or search.",
+        showMoreRolls: (rem) => `Show More Rolls (${rem} remaining)`,
+        pinLocked: (sec) => `Too many failed PIN attempts. Try again in ${sec}s.`,
+        pinAttemptsLeft: (left) => `Incorrect Host PIN (${left} attempts left)`
       },
       vi: {
         authHeadline: "Chụp trọn đêm tiệc.\nRửa ảnh cùng nhau.",
@@ -1527,7 +1567,16 @@
         dangerHint: "Xoá vĩnh viễn cuộn sự kiện này và toàn bộ ảnh chung cho mọi người.",
         deletedRollToast: (c) => `Đã xoá cuộn sự kiện ${c}`,
         removedRollToast: (c) => `Đã gỡ cuộn sự kiện ${c}`,
-        cancel: "Huỷ"
+        cancel: "Huỷ",
+        unlimitedTag: (n) => `KHÔNG GIỚI HẠN · ${n}`,
+        filterAll: (n) => `Tất cả (${n})`,
+        filterHosted: (n) => `Tự tạo (${n})`,
+        filterJoined: (n) => `Đã tham gia (${n})`,
+        searchRollsPlaceholder: "Tìm theo tên sự kiện hoặc mã…",
+        noMatchingRolls: "Không tìm thấy cuộn phim nào khớp bộ lọc.",
+        showMoreRolls: (rem) => `Xem thêm cuộn phim (còn ${rem})`,
+        pinLocked: (sec) => `Nhập sai PIN quá nhiều lần. Thử lại sau ${sec} giây.`,
+        pinAttemptsLeft: (left) => `Mã PIN không đúng (còn ${left} lần thử)`
       }
     };
 
@@ -1649,14 +1698,38 @@
       // Audio
       audioCtx: null,
       countdownTimer: null,
-      pendingDeleteRoll: null
+      pendingDeleteRoll: null,
+      // Unlimited Event Hub state & security guards
+      hubFilter: "ALL",
+      hubSearch: "",
+      hubVisibleLimit: 24,
+      lastHubActionMs: 0
     };
 
     function loadLocalEvents() {
-      try { return JSON.parse(localStorage.getItem(LOCAL_EVENTS_KEY) || "{}"); } catch (_) { return {}; }
+      try {
+        const parsed = JSON.parse(localStorage.getItem(LOCAL_EVENTS_KEY) || "{}");
+        return parsed && typeof parsed === "object" ? parsed : {};
+      } catch (_) { return {}; }
     }
     function saveLocalEvents() {
-      try { localStorage.setItem(LOCAL_EVENTS_KEY, JSON.stringify(state.localEvents)); } catch (_) {}
+      try {
+        localStorage.setItem(LOCAL_EVENTS_KEY, JSON.stringify(state.localEvents));
+      } catch (_) {
+        // QuotaExceededError protection: strip cached covers from oldest local events so unlimited rolls never drop
+        try {
+          const ordered = Object.values(state.localEvents).sort((a, b) => (a.updatedMs || 0) - (b.updatedMs || 0));
+          for (const ev of ordered) {
+            if (ev.coverBase64) {
+              ev.coverBase64 = "";
+              try {
+                localStorage.setItem(LOCAL_EVENTS_KEY, JSON.stringify(state.localEvents));
+                return;
+              } catch (_) {}
+            }
+          }
+        } catch (_) {}
+      }
     }
 
     // IndexedDB helpers for offline-safe dual-resolution shots
@@ -1747,10 +1820,19 @@
       return String(raw || "").trim().toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 12);
     }
 
+    function cryptoRandomIndex(maxExclusive) {
+      if (window.crypto && window.crypto.getRandomValues) {
+        const arr = new Uint32Array(1);
+        window.crypto.getRandomValues(arr);
+        return arr[0] % maxExclusive;
+      }
+      return Math.floor(Math.random() * maxExclusive);
+    }
+
     function generateEventCode() {
       const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
       let out = "";
-      for (let i = 0; i < 6; i++) out += chars[Math.floor(Math.random() * chars.length)];
+      for (let i = 0; i < 6; i++) out += chars[cryptoRandomIndex(chars.length)];
       return out;
     }
 
@@ -1758,8 +1840,17 @@
       const inv = Math.max(0, 9999999999999 - Date.now()).toString().padStart(13, "0");
       const chars = "abcdefghjkmnpqrstuvwxyz23456789";
       let suf = "";
-      for (let i = 0; i < 6; i++) suf += chars[Math.floor(Math.random() * chars.length)];
+      for (let i = 0; i < 6; i++) suf += chars[cryptoRandomIndex(chars.length)];
       return `${inv}_${suf}`;
+    }
+
+    function isSafeHttpsUrl(raw) {
+      try {
+        const u = new URL(String(raw || ""));
+        return u.protocol === "https:";
+      } catch (_) {
+        return false;
+      }
     }
 
     async function sha256Hex(str) {
@@ -2044,7 +2135,7 @@
       $("hubJoinBtn").textContent = s.loadFilmRoll;
       $("hubHostBtnTxt").textContent = s.hostBtn;
       $("yourRollsTitle").textContent = s.yourRolls;
-      $("archiveTag").textContent = s.archiveTag;
+      $("hubSearchInput").placeholder = s.searchRollsPlaceholder;
 
       // Host Create Sheet
       $("hostCreateTitle").textContent = s.hostCreateTitle;
@@ -2477,11 +2568,19 @@
       if (!$("hubNickInput").value) $("hubNickInput").value = nick;
 
       const avatar = $("hubAvatar");
+      avatar.textContent = "";
       if (state.user) {
-        if (state.user.photoURL) {
-          avatar.innerHTML = `<img src="${state.user.photoURL}" style="width:100%;height:100%;border-radius:50%;object-fit:cover;" alt="" />`;
+        const fallbackLetter = (state.user.displayName || state.user.email || "G")[0].toUpperCase();
+        if (isSafeHttpsUrl(state.user.photoURL)) {
+          const img = document.createElement("img");
+          img.src = state.user.photoURL;
+          img.alt = "";
+          img.referrerPolicy = "no-referrer";
+          img.style.cssText = "width:100%;height:100%;border-radius:50%;object-fit:cover;";
+          img.onerror = () => { avatar.textContent = fallbackLetter; };
+          avatar.appendChild(img);
         } else {
-          avatar.textContent = (state.user.displayName || state.user.email || "G")[0].toUpperCase();
+          avatar.textContent = fallbackLetter;
         }
         $("hubAccountStatus").textContent = s.cloudSynced;
         $("hubAccountBtn").style.borderColor = "rgba(16,185,129,0.5)";
@@ -2499,7 +2598,7 @@
         $("hubQueuePill").classList.add("hidden");
       }
 
-      // Combine cloud joinedEvents + local offline events
+      // Combine unlimited cloud joinedEvents + local offline events
       const mergedMap = new Map();
       Object.values(state.localEvents).forEach((ev) => {
         mergedMap.set(ev.eventCode, {
@@ -2515,48 +2614,142 @@
         mergedMap.set(ev.eventCode, ev);
       });
       const events = Array.from(mergedMap.values()).sort((a, b) => (b.updatedMs || 0) - (a.updatedMs || 0));
+      const hostedCount = events.filter((e) => e.role === "HOST").length;
+      const joinedCount = events.length - hostedCount;
+
+      $("archiveTag").textContent = events.length > 0 ? s.unlimitedTag(events.length) : s.archiveTag;
+      $("hubRollsControls").classList.toggle("hidden", events.length === 0);
+      $("hubFilterAllBtn").textContent = s.filterAll(events.length);
+      $("hubFilterHostedBtn").textContent = s.filterHosted(hostedCount);
+      $("hubFilterJoinedBtn").textContent = s.filterJoined(joinedCount);
+      $("hubFilterAllBtn").classList.toggle("active", state.hubFilter === "ALL");
+      $("hubFilterHostedBtn").classList.toggle("active", state.hubFilter === "HOST");
+      $("hubFilterJoinedBtn").classList.toggle("active", state.hubFilter === "GUEST");
+      const showSearch = events.length >= 3 || state.hubSearch.length > 0;
+      $("hubSearchWrap").classList.toggle("hidden", !showSearch);
+      $("hubSearchClearBtn").classList.toggle("hidden", !state.hubSearch.length);
+
+      const needle = state.hubSearch.trim().toLowerCase();
+      const filtered = events.filter((ev) => {
+        if (state.hubFilter === "HOST" && ev.role !== "HOST") return false;
+        if (state.hubFilter === "GUEST" && ev.role === "HOST") return false;
+        if (!needle) return true;
+        return (
+          String(ev.title || "").toLowerCase().includes(needle) ||
+          String(ev.eventCode || "").toLowerCase().includes(needle) ||
+          String(ev.nickname || "").toLowerCase().includes(needle)
+        );
+      });
 
       const list = $("hubEventsList");
-      list.innerHTML = "";
+      list.textContent = "";
       if (events.length === 0) {
-        list.innerHTML = `
-          <div class="empty-card glass">
-            <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="var(--muted)" stroke-width="1.8"><rect x="3" y="4" width="14" height="16" rx="2"/><path d="M17 8h4v8h-4"/></svg>
-            <div style="font-size:13.5px; color:var(--muted); max-width:340px; line-height:1.45;">${s.noEventsYet}</div>
-          </div>`;
+        const emptyCard = document.createElement("div");
+        emptyCard.className = "empty-card glass";
+        emptyCard.innerHTML = `<svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="var(--muted)" stroke-width="1.8"><rect x="3" y="4" width="14" height="16" rx="2"/><path d="M17 8h4v8h-4"/></svg>`;
+        const msg = document.createElement("div");
+        msg.style.cssText = "font-size:13.5px; color:var(--muted); max-width:340px; line-height:1.45;";
+        msg.textContent = s.noEventsYet;
+        emptyCard.appendChild(msg);
+        list.appendChild(emptyCard);
         return;
       }
-      for (const ev of events) {
+      if (filtered.length === 0) {
+        const emptyMatch = document.createElement("div");
+        emptyMatch.className = "empty-card glass";
+        const msg = document.createElement("div");
+        msg.style.cssText = "font-size:13.5px; color:var(--muted); max-width:340px; line-height:1.45;";
+        msg.textContent = s.noMatchingRolls;
+        emptyMatch.appendChild(msg);
+        list.appendChild(emptyMatch);
+        return;
+      }
+
+      const visibleSlice = filtered.slice(0, state.hubVisibleLimit);
+      const frag = document.createDocumentFragment();
+      for (const ev of visibleSlice) {
+        const isHost = ev.role === "HOST";
+        const safeCode = normalizeCode(ev.eventCode);
         const card = document.createElement("div");
-        card.className = "event-pass-card glass" + (ev.role === "HOST" ? " ruby-border" : "");
-        const coverHtml = ev.coverBase64 ? `<img class="pass-thumb" src="${getThumbObjectUrl("cover_" + ev.eventCode, ev.coverBase64)}" decoding="async" alt="" />` : "";
-        card.innerHTML = `
-          ${coverHtml}
-          <div style="flex:1; min-width:0; display:flex; flex-direction:column; gap:5px;">
-            <div style="display:flex; align-items:center; gap:8px;">
-              <span class="pass-code-pill mono ${ev.role === "HOST" ? "host" : ""}">${ev.eventCode}</span>
-              ${ev.role === "HOST" ? `<span class="host-badge">${s.hostBadge}</span>` : ""}
-            </div>
-            <div style="font-size:16px; font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHtml(ev.title || ev.eventCode)}</div>
-            <div style="font-size:13px; color:var(--muted);">${escapeHtml(s.shootingAs(ev.nickname || nick))}</div>
-          </div>
-          <button class="icon-btn glass delete-roll-btn" type="button" aria-label="${escapeHtml(ev.role === "HOST" ? s.deleteEventAction : s.removeRollAction)}" style="width:42px; height:42px; flex-shrink:0; color:var(--crimson); border-color:rgba(244,63,94,0.32);">
-            <svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>
-          </button>
-          <svg class="ic" viewBox="0 0 24 24" style="flex-shrink:0;"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>
-        `;
-        const delBtn = card.querySelector(".delete-roll-btn");
+        card.className = "event-pass-card glass" + (isHost ? " ruby-border" : "");
+
+        if (ev.coverBase64) {
+          const thumb = document.createElement("img");
+          thumb.className = "pass-thumb";
+          thumb.src = getThumbObjectUrl("cover_" + safeCode, ev.coverBase64);
+          thumb.decoding = "async";
+          thumb.loading = "lazy";
+          thumb.alt = "";
+          card.appendChild(thumb);
+        }
+
+        const info = document.createElement("div");
+        info.style.cssText = "flex:1; min-width:0; display:flex; flex-direction:column; gap:5px;";
+
+        const badgesRow = document.createElement("div");
+        badgesRow.style.cssText = "display:flex; align-items:center; gap:8px;";
+        const codePill = document.createElement("span");
+        codePill.className = "pass-code-pill mono" + (isHost ? " host" : "");
+        codePill.textContent = safeCode;
+        badgesRow.appendChild(codePill);
+        if (isHost) {
+          const hb = document.createElement("span");
+          hb.className = "host-badge";
+          hb.textContent = s.hostBadge;
+          badgesRow.appendChild(hb);
+        }
+
+        const titleEl = document.createElement("div");
+        titleEl.style.cssText = "font-size:16px; font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;";
+        titleEl.textContent = ev.title || safeCode;
+
+        const subEl = document.createElement("div");
+        subEl.style.cssText = "font-size:13px; color:var(--muted);";
+        subEl.textContent = s.shootingAs(ev.nickname || nick);
+
+        info.appendChild(badgesRow);
+        info.appendChild(titleEl);
+        info.appendChild(subEl);
+        card.appendChild(info);
+
+        const delBtn = document.createElement("button");
+        delBtn.className = "icon-btn glass delete-roll-btn";
+        delBtn.type = "button";
+        delBtn.setAttribute("aria-label", isHost ? s.deleteEventAction : s.removeRollAction);
+        delBtn.style.cssText = "width:42px; height:42px; flex-shrink:0; color:var(--crimson); border-color:rgba(244,63,94,0.32);";
+        delBtn.innerHTML = `<svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>`;
         delBtn.onclick = (e) => {
           e.stopPropagation();
           requestDeleteEventRoll({
-            eventCode: ev.eventCode,
-            title: ev.title || ev.eventCode,
-            isHost: ev.role === "HOST"
+            eventCode: safeCode,
+            title: ev.title || safeCode,
+            isHost
           });
         };
-        card.onclick = () => enterEvent(ev.eventCode, ev.nickname || nick);
-        list.appendChild(card);
+        card.appendChild(delBtn);
+
+        const arrow = document.createElement("span");
+        arrow.style.cssText = "display:inline-flex; flex-shrink:0;";
+        arrow.innerHTML = `<svg class="ic" viewBox="0 0 24 24"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>`;
+        card.appendChild(arrow);
+
+        card.onclick = () => enterEvent(safeCode, ev.nickname || nick);
+        frag.appendChild(card);
       }
+
+      if (filtered.length > visibleSlice.length) {
+        const moreBtn = document.createElement("button");
+        moreBtn.type = "button";
+        moreBtn.className = "outline-btn";
+        moreBtn.style.width = "100%";
+        moreBtn.textContent = s.showMoreRolls(filtered.length - visibleSlice.length);
+        moreBtn.onclick = () => {
+          state.hubVisibleLimit += 24;
+          renderHub();
+        };
+        frag.appendChild(moreBtn);
+      }
+      list.appendChild(frag);
     }
 
     function requestDeleteEventRoll(target) {
@@ -2646,6 +2839,8 @@
     // 7. CREATE, JOIN, & ENTER EVENT (Firestore + Local Fallback)
     // =========================================================================
     async function createNewEvent() {
+      const now = Date.now();
+      if ($("createEventSubmitBtn").disabled || (now - state.lastHubActionMs) < 1200) return;
       const title = $("createTitleInput").value.trim().slice(0, 60);
       const hostName = ($("createHostNameInput").value.trim() || state.prefs.defaultNickname || "Host").slice(0, 30);
       const maxShots = Math.max(1, Math.min(100, state.createShots));
@@ -2656,6 +2851,7 @@
       const coverBase64 = state.createCoverBase64 || "";
       if (!title) { showToast("Enter an event name"); return; }
 
+      state.lastHubActionMs = now;
       $("createEventSubmitBtn").disabled = true;
       try {
         updatePreferences({ defaultNickname: hostName });
@@ -2663,7 +2859,7 @@
 
         if (state.user && state.fbDb && state.fbMod) {
           const { doc, getDoc, setDoc, serverTimestamp } = state.fbMod;
-          for (let i = 0; i < 4; i++) {
+          for (let i = 0; i < 8; i++) {
             const existing = await getDoc(doc(state.fbDb, "events", code));
             if (!existing.exists()) break;
             code = generateEventCode();
@@ -2739,11 +2935,14 @@
     }
 
     async function joinEventByCode(codeRaw, nickRaw) {
+      const now = Date.now();
+      if ($("hubJoinBtn").disabled || (now - state.lastHubActionMs) < 800) return;
       const code = normalizeCode(codeRaw);
       const nick = (nickRaw || "").trim().slice(0, 30);
       if (code.length < 4) { showToast("Enter a 4–12 character event code"); return; }
       if (!nick) { showToast("Enter your display nickname"); return; }
 
+      state.lastHubActionMs = now;
       $("hubJoinBtn").disabled = true;
       try {
         updatePreferences({ defaultNickname: nick });
@@ -3381,10 +3580,19 @@
     async function flushUploadQueue(forceImmediate = false) {
       if (syncingQueue) return;
       const now = Date.now();
+      const MAX_AUTO_RETRIES = 6;
+      if (forceImmediate) {
+        state.localShots.forEach((x) => {
+          if (x.status === "FAILED") {
+            x.retryCount = 0;
+            x.nextRetryAt = 0;
+          }
+        });
+      }
       // Venue Wi-Fi LAN upload bridge (Host Android phone -> Firestore)
       if (state.lanMode) {
         const pendingLan = state.localShots.filter((x) =>
-          (x.status === "PENDING" || x.status === "FAILED") &&
+          (x.status === "PENDING" || (x.status === "FAILED" && Number(x.retryCount || 0) < MAX_AUTO_RETRIES)) &&
           (forceImmediate || !x.nextRetryAt || x.nextRetryAt <= now)
         );
         if (pendingLan.length === 0) return;
@@ -3418,10 +3626,14 @@
             } catch (err) {
               shot.status = "FAILED";
               shot.lastError = err?.message || "LAN upload failed";
-              shot.retryCount = Math.min(6, Number(shot.retryCount || 0) + 1);
-              const backoff = Math.min(30000, 1200 * Math.pow(2, shot.retryCount - 1)) + Math.floor(Math.random() * 1500);
-              shot.nextRetryAt = Date.now() + backoff;
-              earliestRetry = Math.min(earliestRetry, backoff);
+              shot.retryCount = Number(shot.retryCount || 0) + 1;
+              if (shot.retryCount < MAX_AUTO_RETRIES) {
+                const backoff = Math.min(30000, 1200 * Math.pow(2, shot.retryCount - 1)) + Math.floor(Math.random() * 1500);
+                shot.nextRetryAt = Date.now() + backoff;
+                earliestRetry = Math.min(earliestRetry, backoff);
+              } else {
+                shot.nextRetryAt = 0;
+              }
               await idbPutShot(shot);
             }
           }
@@ -3436,12 +3648,12 @@
 
       if (!navigator.onLine || !state.user || !state.fbDb || !state.fbMod) return;
       const pending = state.localShots.filter((x) =>
-        (x.status === "PENDING" || x.status === "FAILED") &&
+        (x.status === "PENDING" || (x.status === "FAILED" && Number(x.retryCount || 0) < MAX_AUTO_RETRIES)) &&
         (forceImmediate || !x.nextRetryAt || x.nextRetryAt <= now)
       );
       if (pending.length === 0) {
         const upcoming = state.localShots
-          .filter((x) => x.status === "FAILED" && x.nextRetryAt > now)
+          .filter((x) => x.status === "FAILED" && Number(x.retryCount || 0) < MAX_AUTO_RETRIES && x.nextRetryAt > now)
           .map((x) => x.nextRetryAt - now);
         if (upcoming.length) scheduleUploadRetry(Math.min(...upcoming));
         return;
@@ -3548,12 +3760,19 @@
             }
           } catch (err) {
             shot.status = "FAILED";
-            shot.lastError = err?.message || "Upload retry pending";
-            shot.retryCount = Math.min(6, Number(shot.retryCount || 0) + 1);
-            // Exponential backoff + random jitter prevents 200-user retry storms
-            const backoff = Math.min(30000, 1200 * Math.pow(2, shot.retryCount - 1)) + Math.floor(Math.random() * 1800);
-            shot.nextRetryAt = Date.now() + backoff;
-            earliestRetry = Math.min(earliestRetry, backoff);
+            const errCode = String(err?.code || "");
+            const errMsg = err?.message || "Upload retry pending";
+            shot.lastError = errMsg;
+            const isPermanent = errCode === "permission-denied" || errCode === "not-found" || /not found/i.test(errMsg);
+            shot.retryCount = isPermanent ? MAX_AUTO_RETRIES : (Number(shot.retryCount || 0) + 1);
+            if (!isPermanent && shot.retryCount < MAX_AUTO_RETRIES) {
+              // Exponential backoff + random jitter prevents 200-user retry storms
+              const backoff = Math.min(30000, 1200 * Math.pow(2, shot.retryCount - 1)) + Math.floor(Math.random() * 1800);
+              shot.nextRetryAt = Date.now() + backoff;
+              earliestRetry = Math.min(earliestRetry, backoff);
+            } else {
+              shot.nextRetryAt = 0;
+            }
             await idbPutShot(shot);
             if (shot.retryCount <= 2) showToast(shot.lastError);
           }
@@ -4236,25 +4455,48 @@
       $("hostModHeading").textContent = s.moderation(totalFrames);
 
       const list = $("hostModList");
-      list.innerHTML = "";
+      list.textContent = "";
       if (!state.hostModPhotos.length) {
-        list.innerHTML = `<div style="font-size:13px; color:var(--muted);">${s.noGuestFrames}</div>`;
+        const empty = document.createElement("div");
+        empty.style.cssText = "font-size:13px; color:var(--muted);";
+        empty.textContent = s.noGuestFrames;
+        list.appendChild(empty);
         return;
       }
+      const frag = document.createDocumentFragment();
       for (const p of state.hostModPhotos) {
         const row = document.createElement("div");
         row.className = "mod-row";
-        row.innerHTML = `
-          <img class="mod-thumb" src="${base64DataUrl(p.thumbBase64)}" alt="" />
-          <div style="flex:1; min-width:0;">
-            <div style="font-size:14px; font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHtml(p.guestName || "Guest")} · #${p.shotNumber || 1}</div>
-            <div style="font-size:12px; color:${p.hiddenByHost ? "var(--crimson)" : "var(--muted)"};">${p.hiddenByHost ? s.hiddenTag : s.visibleLikes(Number(p.likeCount || 0))}</div>
-          </div>
-          <button class="pill-btn glass ${p.hiddenByHost ? "active" : ""}" type="button">${p.hiddenByHost ? s.showBtn : s.hideBtn}</button>
-        `;
-        row.querySelector("button").onclick = () => toggleHostHidePhoto(p);
-        list.appendChild(row);
+        const img = document.createElement("img");
+        img.className = "mod-thumb";
+        img.src = getThumbObjectUrl(p.photoId || p.id || "mod", p.thumbBase64);
+        img.decoding = "async";
+        img.loading = "lazy";
+        img.alt = "";
+
+        const meta = document.createElement("div");
+        meta.style.cssText = "flex:1; min-width:0;";
+        const top = document.createElement("div");
+        top.style.cssText = "font-size:14px; font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;";
+        top.textContent = `${p.guestName || "Guest"} · #${Number(p.shotNumber || 1)}`;
+        const sub = document.createElement("div");
+        sub.style.cssText = `font-size:12px; color:${p.hiddenByHost ? "var(--crimson)" : "var(--muted)"};`;
+        sub.textContent = p.hiddenByHost ? s.hiddenTag : s.visibleLikes(Number(p.likeCount || 0));
+        meta.appendChild(top);
+        meta.appendChild(sub);
+
+        const btn = document.createElement("button");
+        btn.className = "pill-btn glass" + (p.hiddenByHost ? " active" : "");
+        btn.type = "button";
+        btn.textContent = p.hiddenByHost ? s.showBtn : s.hideBtn;
+        btn.onclick = () => toggleHostHidePhoto(p);
+
+        row.appendChild(img);
+        row.appendChild(meta);
+        row.appendChild(btn);
+        frag.appendChild(row);
       }
+      list.appendChild(frag);
     }
 
     async function setHostRevealMode(mode, delayHours) {
@@ -4335,24 +4577,46 @@
       const code = state.activeEvent?.eventCode;
       const pending = state.localShots.filter((x) => (!code || x.eventCode === code) && x.status !== "UPLOADED");
       const list = $("queueList");
-      list.innerHTML = "";
+      list.textContent = "";
       if (!pending.length) {
-        list.innerHTML = `<div style="font-size:13.5px; color:var(--muted); padding:10px 0;">${s.allSyncedMsg}</div>`;
+        const empty = document.createElement("div");
+        empty.style.cssText = "font-size:13.5px; color:var(--muted); padding:10px 0;";
+        empty.textContent = s.allSyncedMsg;
+        list.appendChild(empty);
         return;
       }
+      const frag = document.createDocumentFragment();
       for (const sh of pending.slice(0, 12)) {
         const row = document.createElement("div");
         row.className = "mod-row";
-        row.innerHTML = `
-          <img class="mod-thumb" src="${base64DataUrl(sh.thumbBase64)}" alt="" />
-          <div style="flex:1; min-width:0;">
-            <div style="font-size:14px; font-weight:700;">#${sh.shotNumber} · ${escapeHtml(sh.preset)}</div>
-            <div style="font-size:12px; color:${sh.status === "FAILED" ? "var(--crimson)" : "var(--muted)"};">${escapeHtml(sh.lastError || sh.status)}</div>
-          </div>
-          <span class="mono" style="font-size:11px; color:var(--amber);">${sh.status}</span>
-        `;
-        list.appendChild(row);
+        const img = document.createElement("img");
+        img.className = "mod-thumb";
+        img.src = getThumbObjectUrl(sh.photoId || "q", sh.thumbBase64);
+        img.decoding = "async";
+        img.alt = "";
+
+        const meta = document.createElement("div");
+        meta.style.cssText = "flex:1; min-width:0;";
+        const top = document.createElement("div");
+        top.style.cssText = "font-size:14px; font-weight:700;";
+        top.textContent = `#${Number(sh.shotNumber || 1)} · ${sh.preset || "RUBY_NOIR"}`;
+        const sub = document.createElement("div");
+        sub.style.cssText = `font-size:12px; color:${sh.status === "FAILED" ? "var(--crimson)" : "var(--muted)"};`;
+        sub.textContent = sh.lastError || sh.status;
+        meta.appendChild(top);
+        meta.appendChild(sub);
+
+        const badge = document.createElement("span");
+        badge.className = "mono";
+        badge.style.cssText = "font-size:11px; color:var(--amber);";
+        badge.textContent = sh.status;
+
+        row.appendChild(img);
+        row.appendChild(meta);
+        row.appendChild(badge);
+        frag.appendChild(row);
       }
+      list.appendChild(frag);
     }
 
     function renderCreateCoverPreview() {
@@ -4408,6 +4672,16 @@
         $("createHostNameInput").value = $("hubNickInput").value || state.prefs.defaultNickname || "";
         renderCreateCoverPreview();
         openSheet("hostCreateSheet");
+      };
+      $("hubFilterAllBtn").onclick = () => { state.hubFilter = "ALL"; state.hubVisibleLimit = 24; renderHub(); };
+      $("hubFilterHostedBtn").onclick = () => { state.hubFilter = "HOST"; state.hubVisibleLimit = 24; renderHub(); };
+      $("hubFilterJoinedBtn").onclick = () => { state.hubFilter = "GUEST"; state.hubVisibleLimit = 24; renderHub(); };
+      $("hubSearchInput").oninput = (e) => { state.hubSearch = e.target.value; state.hubVisibleLimit = 24; renderHub(); };
+      $("hubSearchClearBtn").onclick = () => {
+        state.hubSearch = "";
+        $("hubSearchInput").value = "";
+        state.hubVisibleLimit = 24;
+        renderHub();
       };
 
       // Host Create Sheet
@@ -4582,12 +4856,23 @@
         }
       };
 
-      // Host Console
+      // Host Console (with 5-attempt brute-force lockout per event)
       $("hostConsoleCloseBtn").onclick = () => closeSheet("hostConsoleSheet");
       $("hostPinUnlockBtn").onclick = async () => {
+        const code = state.activeEvent?.eventCode || "global";
+        const lockKey = `snaproll_pin_lock_${code}`;
+        const now = Date.now();
+        let lockState = { fails: 0, until: 0 };
+        try { lockState = JSON.parse(sessionStorage.getItem(lockKey) || '{"fails":0,"until":0}'); } catch (_) {}
+        if (lockState.until && now < lockState.until) {
+          const waitSec = Math.max(1, Math.ceil((lockState.until - now) / 1000));
+          showToast(t().pinLocked(waitSec));
+          return;
+        }
         const entered = $("hostPinVerifyInput").value.trim();
         const hash = await sha256Hex(entered);
         if (hash === state.activeEvent?.hostPinHash) {
+          try { sessionStorage.removeItem(lockKey); } catch (_) {}
           state.hostPinUnlocked = true;
           $("hostPinVerifyInput").value = "";
           $("hostPinGate").classList.add("hidden");
@@ -4595,7 +4880,16 @@
           await loadHostConsoleData();
           renderHostConsole();
         } else {
-          showToast(t().wrongPin);
+          lockState.fails = Number(lockState.fails || 0) + 1;
+          if (lockState.fails >= 5) {
+            lockState.fails = 0;
+            lockState.until = now + 30000;
+            try { sessionStorage.setItem(lockKey, JSON.stringify(lockState)); } catch (_) {}
+            showToast(t().pinLocked(30));
+          } else {
+            try { sessionStorage.setItem(lockKey, JSON.stringify(lockState)); } catch (_) {}
+            showToast(t().pinAttemptsLeft(5 - lockState.fails));
+          }
         }
       };
       $("hostDevelopNowBtn").onclick = () => setHostRevealMode("INSTANT", 0);
@@ -4652,6 +4946,13 @@
         updateCameraHud();
       });
       window.addEventListener("offline", () => { renderHub(); updateCameraHud(); });
+      window.addEventListener("unhandledrejection", (ev) => {
+        console.warn("Recovered async rejection:", ev?.reason?.code || ev?.reason?.name || "error");
+        ev.preventDefault();
+      });
+      window.addEventListener("error", (ev) => {
+        if (ev?.message) console.warn("Recovered runtime error:", ev.message);
+      });
 
       // Pause live gallery snapshots when backgrounded >20s; immediately resume on return
       document.addEventListener("visibilitychange", () => {

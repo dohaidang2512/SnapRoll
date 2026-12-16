@@ -308,6 +308,7 @@ service cloud.firestore {
                            incoming().eventCode == eventCode &&
                            incoming().photoId == photoId &&
                            isValidPhotoLike(incoming()) &&
+                           isGuestOfEvent(eventCode) &&
                            exists(/databases/$(database)/documents/events/$(eventCode)/photos/$(photoId));
 
           allow update: if false;

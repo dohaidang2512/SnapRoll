@@ -35,12 +35,14 @@ import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.CameraRoll
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -131,6 +133,8 @@ fun EventHubScreen(
     }
     var showCreateSheet by remember { mutableStateOf(false) }
     var pendingDeleteEvent by remember { mutableStateOf<JoinedEventRef?>(null) }
+    var rollFilter by remember { mutableStateOf("ALL") } // ALL | HOST | GUEST
+    var rollSearchQuery by remember { mutableStateOf("") }
 
     EditableThemeBackground {
         LazyColumn(
@@ -361,7 +365,11 @@ fun EventHubScreen(
                 }
             }
 
-            // Recent / Active Event Rolls Header
+            // Recent / Active Event Rolls Header (Unlimited Hosted & Joined)
+            val allEventsList = (joinedEventsState as? UiState.Success)?.data.orEmpty()
+            val hostedCount = allEventsList.count { it.role == "HOST" }
+            val joinedCount = allEventsList.count { it.role != "HOST" }
+
             item {
                 Row(
                     modifier = Modifier
@@ -377,10 +385,106 @@ fun EventHubScreen(
                         color = PureFrost
                     )
                     Text(
-                        text = strings.archiveTag,
+                        text = if (allEventsList.isNotEmpty()) strings.unlimitedRollsTag(allEventsList.size) else strings.archiveTag,
                         style = MaterialTheme.typography.labelSmall,
-                        color = SilverMist
+                        color = accentGlow
                     )
+                }
+            }
+
+            if (allEventsList.isNotEmpty()) {
+                item {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .widthIn(max = 600.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            LiquidGlassPill(
+                                onClick = { rollFilter = "ALL" },
+                                selected = rollFilter == "ALL",
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("hub_filter_all"),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
+                            ) {
+                                Text(
+                                    text = strings.filterAllRolls(allEventsList.size),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = PureFrost,
+                                    maxLines = 1
+                                )
+                            }
+                            LiquidGlassPill(
+                                onClick = { rollFilter = "HOST" },
+                                selected = rollFilter == "HOST",
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("hub_filter_hosted"),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
+                            ) {
+                                Text(
+                                    text = strings.filterHostedRolls(hostedCount),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = PureFrost,
+                                    maxLines = 1
+                                )
+                            }
+                            LiquidGlassPill(
+                                onClick = { rollFilter = "GUEST" },
+                                selected = rollFilter == "GUEST",
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("hub_filter_joined"),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
+                            ) {
+                                Text(
+                                    text = strings.filterJoinedRolls(joinedCount),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = PureFrost,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+
+                        if (allEventsList.size >= 3 || rollSearchQuery.isNotBlank()) {
+                            OutlinedTextField(
+                                value = rollSearchQuery,
+                                onValueChange = { rollSearchQuery = it.take(40) },
+                                placeholder = { Text(strings.searchRollsPlaceholder) },
+                                singleLine = true,
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Filled.Search,
+                                        contentDescription = null,
+                                        tint = SilverMist,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                },
+                                trailingIcon = {
+                                    if (rollSearchQuery.isNotBlank()) {
+                                        IconButton(onClick = { rollSearchQuery = "" }) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Close,
+                                                contentDescription = strings.cancelButton,
+                                                tint = SilverMist,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("hub_rolls_search_input"),
+                                colors = snapRollTextFieldColors(),
+                                shape = RoundedCornerShape(16.dp)
+                            )
+                        }
+                    }
                 }
             }
 
@@ -416,6 +520,19 @@ fun EventHubScreen(
                 }
                 is UiState.Success -> {
                     val events = joinedEventsState.data
+                    val needle = rollSearchQuery.trim().lowercase()
+                    val filteredEvents = events.filter { item ->
+                        val matchesRole = when (rollFilter) {
+                            "HOST" -> item.role == "HOST"
+                            "GUEST" -> item.role != "HOST"
+                            else -> true
+                        }
+                        val matchesSearch = needle.isEmpty() ||
+                            item.title.lowercase().contains(needle) ||
+                            item.eventCode.lowercase().contains(needle) ||
+                            item.nickname.lowercase().contains(needle)
+                        matchesRole && matchesSearch
+                    }
                     if (events.isEmpty()) {
                         item {
                             LiquidGlassSurface(
@@ -444,8 +561,24 @@ fun EventHubScreen(
                                 }
                             }
                         }
+                    } else if (filteredEvents.isEmpty()) {
+                        item {
+                            LiquidGlassSurface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .widthIn(max = 600.dp),
+                                shape = RoundedCornerShape(22.dp),
+                                contentPadding = PaddingValues(20.dp)
+                            ) {
+                                Text(
+                                    text = strings.noMatchingRolls,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = SilverMist
+                                )
+                            }
+                        }
                     } else {
-                        items(events, key = { it.eventCode }) { item ->
+                        items(filteredEvents, key = { it.eventCode }) { item ->
                             JoinedEventPassCard(
                                 ref = item,
                                 onClick = { onOpenJoinedEvent(item.eventCode) },

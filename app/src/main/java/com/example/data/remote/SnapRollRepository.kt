@@ -13,6 +13,7 @@ import com.example.data.model.UserPreferencesDoc
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
+import com.google.firebase.firestore.AggregateSource
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
@@ -26,6 +27,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 import java.security.MessageDigest
+import java.security.SecureRandom
 import java.util.Locale
 
 data class GalleryPageResult(
@@ -263,7 +265,7 @@ class SnapRollRepository(
 
             // Ensure generated event code is unused
             var attempts = 0
-            while (attempts < 4) {
+            while (attempts < 8) {
                 val existingSnap = db.collection("events").document(code).get().await()
                 if (!existingSnap.exists()) break
                 code = generateEventCode()
@@ -832,12 +834,37 @@ class SnapRollRepository(
         val path = "events/$code/guests"
         return try {
             val uid = requireUserId()
-            val snap = db.collection("events").document(code)
+            val query = db.collection("events").document(code)
                 .collection("guests")
                 .whereEqualTo("hostUid", uid)
-                .get()
-                .await()
-            Result.success(snap.size())
+            val count = runCatching {
+                query.count().get(AggregateSource.SERVER).await().count.toInt()
+            }.getOrElse {
+                query.get().await().size()
+            }
+            Result.success(count)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun fetchHostPhotoCount(eventCode: String): Result<Long> {
+        val code = normalizeEventCode(eventCode)
+        val path = "events/$code/photos"
+        return try {
+            val uid = requireUserId()
+            val query = db.collection("events").document(code)
+                .collection("photos")
+                .whereEqualTo("hostUid", uid)
+            val count = runCatching {
+                query.count().get(AggregateSource.SERVER).await().count
+            }.getOrElse {
+                query.limit(200L).get().await().size().toLong()
+            }
+            Result.success(count)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -928,17 +955,23 @@ class SnapRollRepository(
 
     companion object {
         private const val CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+        private const val ID_CHARS = "abcdefghjkmnpqrstuvwxyz23456789"
+        private val secureRandom = SecureRandom()
 
         fun normalizeEventCode(raw: String): String =
             raw.trim().uppercase(Locale.US).replace(Regex("[^A-Z0-9]"), "")
 
         fun generateEventCode(): String {
-            return (1..6).map { CODE_CHARS.random() }.joinToString("")
+            return buildString(6) {
+                repeat(6) { append(CODE_CHARS[secureRandom.nextInt(CODE_CHARS.length)]) }
+            }
         }
 
         fun generateSortablePhotoId(): String {
             val invertedTs = (9_999_999_999_999L - System.currentTimeMillis()).coerceAtLeast(0L)
-            val suffix = (1..6).map { "abcdefghjkmnpqrstuvwxyz23456789".random() }.joinToString("")
+            val suffix = buildString(6) {
+                repeat(6) { append(ID_CHARS[secureRandom.nextInt(ID_CHARS.length)]) }
+            }
             return "${invertedTs.toString().padStart(13, '0')}_$suffix"
         }
 

@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.util.Base64
 import android.util.Log
+import android.util.LruCache
 import androidx.camera.core.CameraSelector
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -91,6 +92,8 @@ data class HostConsoleState(
     val moderationPhotos: List<EventPhotoDoc> = emptyList(),
     val isLoadingModeration: Boolean = false,
     val guestCount: Int = 0,
+    val totalPhotosCount: Long = 0L,
+    val pinLockoutUntilMs: Long = 0L,
     val exportProgress: ExportProgress? = null,
     val statusMessage: String? = null
 )
@@ -263,9 +266,10 @@ class SnapRollViewModel(
     private var localShotsJob: Job? = null
     private var lastGalleryCursor: DocumentSnapshot? = null
     private var galleryLimitCount: Long = 30L
-    private val fullResMemoryCache = object : LinkedHashMap<String, ByteArray>(12, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ByteArray>?): Boolean = size > 10
-    }
+    private val fullResMemoryCache = LruCache<String, ByteArray>(12)
+    private var lastHubMutationMs: Long = 0L
+    private var failedPinAttempts: Int = 0
+    private var pinLockoutUntilMs: Long = 0L
 
     // Combined gallery items merging Firestore page + local unsynced shots (for My Roll) + optimistic likes
     val displayGalleryItems: StateFlow<List<GalleryPhotoItem>> = combine(
@@ -537,6 +541,9 @@ class SnapRollViewModel(
         coverUri: Uri? = null,
         onCreated: () -> Unit
     ) {
+        val now = System.currentTimeMillis()
+        if (_hubBusy.value || (now - lastHubMutationMs) < 1200L) return
+        lastHubMutationMs = now
         viewModelScope.launch {
             _hubBusy.value = true
             val encodedCover = if (coverUri != null) {
@@ -598,6 +605,9 @@ class SnapRollViewModel(
     }
 
     fun joinEvent(eventCodeRaw: String, nicknameRaw: String, onJoined: () -> Unit = {}) {
+        val now = System.currentTimeMillis()
+        if (_hubBusy.value || (now - lastHubMutationMs) < 900L) return
+        lastHubMutationMs = now
         viewModelScope.launch {
             _hubBusy.value = true
             val result = repository.joinEvent(eventCodeRaw, nicknameRaw)
@@ -978,7 +988,7 @@ class SnapRollViewModel(
 
     // --- Lightbox On-Demand Full-Res ---
     fun openLightbox(item: GalleryPhotoItem) {
-        val memHit = fullResMemoryCache[item.photoId]
+        val memHit = fullResMemoryCache.get(item.photoId)
         _lightboxState.value = LightboxState(
             item = item,
             fullImageBytes = memHit,
@@ -1003,7 +1013,7 @@ class SnapRollViewModel(
             } ?: PhotoBitmapCache.readDiskFullBytes(appContext, item.photoId)
 
             if (localBytes != null) {
-                fullResMemoryCache[item.photoId] = localBytes
+                fullResMemoryCache.put(item.photoId, localBytes)
                 PhotoBitmapCache.decodeFullImage(PhotoBitmapCache.fullKey(item.photoId, localBytes.size), localBytes)
                 if (_lightboxState.value.item?.photoId == item.photoId) {
                     _lightboxState.update { it.copy(fullImageBytes = localBytes, isLoadingFullRes = false) }
@@ -1017,7 +1027,7 @@ class SnapRollViewModel(
             res.fold(
                 onSuccess = { b64 ->
                     val bytes = withContext(Dispatchers.Default) { Base64.decode(b64, Base64.DEFAULT) }
-                    fullResMemoryCache[item.photoId] = bytes
+                    fullResMemoryCache.put(item.photoId, bytes)
                     PhotoBitmapCache.decodeFullImage(PhotoBitmapCache.fullKey(item.photoId, bytes.size), bytes)
                     launch { PhotoBitmapCache.writeDiskFullBytes(appContext, item.photoId, bytes) }
                     if (_lightboxState.value.item?.photoId == item.photoId) {
@@ -1049,16 +1059,16 @@ class SnapRollViewModel(
         if (idx < 0) return
         val neighbors = listOfNotNull(list.getOrNull(idx + 1), list.getOrNull(idx - 1))
         for (neighbor in neighbors) {
-            if (fullResMemoryCache.containsKey(neighbor.photoId) || !neighbor.localFullPath.isNullOrBlank()) continue
+            if (fullResMemoryCache.get(neighbor.photoId) != null || !neighbor.localFullPath.isNullOrBlank()) continue
             viewModelScope.launch(Dispatchers.IO) {
                 val diskHit = PhotoBitmapCache.readDiskFullBytes(appContext, neighbor.photoId)
                 if (diskHit != null) {
-                    fullResMemoryCache[neighbor.photoId] = diskHit
+                    fullResMemoryCache.put(neighbor.photoId, diskHit)
                     return@launch
                 }
                 repository.fetchFullResBase64(neighbor.eventCode, neighbor.photoId).onSuccess { b64 ->
                     val bytes = withContext(Dispatchers.Default) { Base64.decode(b64, Base64.DEFAULT) }
-                    fullResMemoryCache[neighbor.photoId] = bytes
+                    fullResMemoryCache.put(neighbor.photoId, bytes)
                     PhotoBitmapCache.writeDiskFullBytes(appContext, neighbor.photoId, bytes)
                 }
             }
@@ -1174,7 +1184,7 @@ class SnapRollViewModel(
     }
 
     private suspend fun resolveFullBytesForItem(item: GalleryPhotoItem): ByteArray? {
-        fullResMemoryCache[item.photoId]?.let { return it }
+        fullResMemoryCache.get(item.photoId)?.let { return it }
         val local = withContext(Dispatchers.IO) {
             item.localFullPath?.let { path ->
                 val f = File(path)
@@ -1216,12 +1226,40 @@ class SnapRollViewModel(
 
     fun verifyHostPin(pinInput: String) {
         val event = _activeEvent.value ?: return
+        val now = System.currentTimeMillis()
+        if (now < pinLockoutUntilMs) {
+            val waitSec = ((pinLockoutUntilMs - now + 999L) / 1000L).coerceAtLeast(1L)
+            _hostConsoleState.update {
+                it.copy(
+                    pinLockoutUntilMs = pinLockoutUntilMs,
+                    statusMessage = "Too many incorrect PIN attempts. Try again in ${waitSec}s."
+                )
+            }
+            return
+        }
         val candidateHash = SnapRollRepository.sha256Hex(pinInput.trim())
         if (candidateHash == event.hostPinHash) {
-            _hostConsoleState.update { it.copy(isPinUnlocked = true, statusMessage = null) }
+            failedPinAttempts = 0
+            pinLockoutUntilMs = 0L
+            _hostConsoleState.update { it.copy(isPinUnlocked = true, pinLockoutUntilMs = 0L, statusMessage = null) }
             loadHostModerationData()
         } else {
-            _hostConsoleState.update { it.copy(statusMessage = "Incorrect Host PIN") }
+            failedPinAttempts++
+            if (failedPinAttempts >= MAX_PIN_ATTEMPTS) {
+                pinLockoutUntilMs = now + PIN_LOCKOUT_MS
+                failedPinAttempts = 0
+                _hostConsoleState.update {
+                    it.copy(
+                        pinLockoutUntilMs = pinLockoutUntilMs,
+                        statusMessage = "Too many incorrect PIN attempts. Locked for 30s."
+                    )
+                }
+            } else {
+                val left = MAX_PIN_ATTEMPTS - failedPinAttempts
+                _hostConsoleState.update {
+                    it.copy(statusMessage = "Incorrect Host PIN ($left attempts left)")
+                }
+            }
         }
     }
 
@@ -1237,10 +1275,18 @@ class SnapRollViewModel(
                 cursor = null
             )
             val guestsRes = repository.fetchHostGuestCount(code)
+            val totalPhotosRes = repository.fetchHostPhotoCount(code)
+            val loadedPhotos = photosRes.getOrNull()?.photos
             _hostConsoleState.update { state ->
+                val resolvedPhotos = loadedPhotos ?: state.moderationPhotos
+                val resolvedTotal = maxOf(
+                    totalPhotosRes.getOrNull() ?: 0L,
+                    resolvedPhotos.size.toLong()
+                )
                 state.copy(
-                    moderationPhotos = photosRes.getOrNull()?.photos ?: state.moderationPhotos,
+                    moderationPhotos = resolvedPhotos,
                     guestCount = guestsRes.getOrNull() ?: state.guestCount,
+                    totalPhotosCount = resolvedTotal,
                     isLoadingModeration = false
                 )
             }
@@ -1374,7 +1420,7 @@ class SnapRollViewModel(
     }
 
     private suspend fun resolveFullBytesForExport(photo: EventPhotoDoc): ByteArray? {
-        fullResMemoryCache[photo.id]?.let { return it }
+        fullResMemoryCache.get(photo.id)?.let { return it }
         val local = withContext(Dispatchers.IO) {
             pendingShotDao.getByPhotoId(photo.id)?.fullLocalPath?.let { path ->
                 val f = File(path)
@@ -1397,5 +1443,7 @@ class SnapRollViewModel(
         const val KEY_SAVED_NICKNAME = "pref_saved_nickname"
         const val KEY_LAST_EVENT_CODE = "pref_last_event_code"
         const val DEFAULT_PUBLIC_WEB_URL = "https://snaproll-five.vercel.app"
+        const val MAX_PIN_ATTEMPTS = 5
+        const val PIN_LOCKOUT_MS = 30_000L
     }
 }

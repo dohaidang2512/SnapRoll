@@ -26,6 +26,7 @@ import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.URLDecoder
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Lightweight embedded Venue Wi-Fi HTTP server so guests who scan the Event QR code
@@ -41,6 +42,7 @@ class GuestWebServer(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val connectionSemaphore = Semaphore(64)
+    private val rateBuckets = ConcurrentHashMap<String, ArrayDeque<Long>>()
     private var serverSocket: ServerSocket? = null
     private var acceptJob: Job? = null
 
@@ -132,16 +134,24 @@ class GuestWebServer(
             val method = parts[0].uppercase()
             val rawTarget = parts[1]
 
+            val clientIp = client.inetAddress?.hostAddress ?: "unknown"
             var contentLength = 0
-            while (true) {
+            var headerCount = 0
+            while (headerCount < MAX_HEADERS) {
                 val line = readAsciiLine(input) ?: break
                 if (line.isEmpty()) break
+                headerCount++
                 val colon = line.indexOf(':')
                 if (colon > 0) {
                     val key = line.substring(0, colon).trim().lowercase()
                     val value = line.substring(colon + 1).trim()
                     if (key == "content-length") {
-                        contentLength = value.toIntOrNull()?.coerceIn(0, MAX_BODY_BYTES) ?: 0
+                        val parsed = value.toLongOrNull() ?: 0L
+                        if (parsed > MAX_BODY_BYTES) {
+                            writeJson(output, 413, JSONObject().put("error", "Payload too large"))
+                            return
+                        }
+                        contentLength = parsed.coerceIn(0L, MAX_BODY_BYTES.toLong()).toInt()
                     }
                 }
             }
@@ -245,28 +255,38 @@ class GuestWebServer(
 
                     method == "GET" && path == "/api/photo" -> {
                         val event = activeEventProvider()
-                        val photoId = query["id"].orEmpty()
-                        if (event == null || photoId.isBlank()) {
-                            writeJson(output, 400, JSONObject().put("error", "Missing event or photo id"))
+                        val photoId = query["id"].orEmpty().trim()
+                        if (event == null || !VALID_ID_REGEX.matches(photoId)) {
+                            writeJson(output, 400, JSONObject().put("error", "Invalid event or photo id"))
                         } else {
                             val res = repository.fetchFullResBase64(event.eventCode, photoId)
                             res.fold(
                                 onSuccess = { b64 ->
                                     writeJson(output, 200, JSONObject().put("fullBase64", b64))
                                 },
-                                onFailure = { err ->
-                                    writeJson(output, 404, JSONObject().put("error", err.message ?: "Not found"))
+                                onFailure = {
+                                    writeJson(output, 404, JSONObject().put("error", "Photo not found"))
                                 }
                             )
                         }
                     }
 
                     method == "POST" && path == "/api/upload" -> {
+                        if (!allowRate("upload:$clientIp", MAX_UPLOADS_PER_MIN)) {
+                            writeJson(output, 429, JSONObject().put("error", "Too many uploads, please slow down"))
+                            return
+                        }
                         val event = activeEventProvider()
                         if (event == null) {
                             writeJson(output, 404, JSONObject().put("error", "No active event"))
                         } else {
                             val json = JSONObject(String(bodyBytes, Charsets.UTF_8))
+                            val thumbB64 = json.optString("thumbBase64", "")
+                            val fullB64 = json.optString("fullBase64", "")
+                            if (thumbB64.length !in 10..160_000 || fullB64.length !in 10..850_000) {
+                                writeJson(output, 400, JSONObject().put("error", "Invalid image payload size"))
+                                return
+                            }
                             val photoId = SnapRollRepository.generateSortablePhotoId()
                             val rawPreset = json.optString("preset", "RUBY_NOIR")
                             val safePreset = if (rawPreset in VALID_PRESETS) rawPreset else "RUBY_NOIR"
@@ -274,13 +294,13 @@ class GuestWebServer(
                                 photoId = photoId,
                                 eventCode = event.eventCode,
                                 hostUid = event.hostUid,
-                                guestName = json.optString("guestName", "Web Guest").take(30),
+                                guestName = json.optString("guestName", "Web Guest").trim().take(30).ifBlank { "Web Guest" },
                                 preset = safePreset,
                                 dateStampText = json.optString("dateStampText", "").take(16),
                                 shotNumber = json.optInt("shotNumber", 1).coerceIn(1, 100),
                                 aspectRatio = json.optDouble("aspectRatio", 0.75).coerceIn(0.4, 2.5),
-                                thumbBase64 = json.optString("thumbBase64", ""),
-                                fullBase64 = json.optString("fullBase64", ""),
+                                thumbBase64 = thumbB64,
+                                fullBase64 = fullB64,
                                 width = json.optInt("width", 960).coerceIn(64, 4096),
                                 height = json.optInt("height", 1280).coerceIn(64, 4096),
                                 skipGuestShotIncrement = true
@@ -292,22 +312,27 @@ class GuestWebServer(
                                     writeJson(output, 200, JSONObject().put("ok", true).put("photoId", photoId))
                                 },
                                 onFailure = { err ->
-                                    writeJson(output, 500, JSONObject().put("error", err.message ?: "Upload failed"))
+                                    Log.w(TAG, "LAN upload failed", err)
+                                    writeJson(output, 500, JSONObject().put("error", "Upload failed"))
                                 }
                             )
                         }
                     }
 
                     method == "POST" && path == "/api/like" -> {
+                        if (!allowRate("like:$clientIp", MAX_LIKES_PER_MIN)) {
+                            writeJson(output, 429, JSONObject().put("error", "Too many requests"))
+                            return
+                        }
                         val event = activeEventProvider()
                         if (event == null) {
                             writeJson(output, 404, JSONObject().put("error", "No active event"))
                         } else {
                             val json = JSONObject(String(bodyBytes, Charsets.UTF_8))
-                            val photoId = json.optString("photoId", "")
+                            val photoId = json.optString("photoId", "").trim()
                             val shouldLike = json.optBoolean("shouldLike", true)
-                            if (photoId.isBlank()) {
-                                writeJson(output, 400, JSONObject().put("error", "Missing photoId"))
+                            if (!VALID_ID_REGEX.matches(photoId)) {
+                                writeJson(output, 400, JSONObject().put("error", "Invalid photoId"))
                             } else {
                                 val res = repository.toggleLike(event.eventCode, photoId, shouldLike)
                                 if (res.isSuccess) cachedGalleryAtMs = 0L
@@ -322,8 +347,22 @@ class GuestWebServer(
                 }
             } catch (e: Exception) {
                 Log.w(TAG, "Request error on $path", e)
-                writeJson(output, 500, JSONObject().put("error", e.message ?: "Server error"))
+                writeJson(output, 500, JSONObject().put("error", "Request could not be completed"))
             }
+        }
+    }
+
+    private fun allowRate(bucketKey: String, maxPerMinute: Int): Boolean {
+        val now = System.currentTimeMillis()
+        val windowStart = now - 60_000L
+        val deque = rateBuckets.computeIfAbsent(bucketKey) { ArrayDeque() }
+        synchronized(deque) {
+            while (deque.isNotEmpty() && deque.first() < windowStart) {
+                deque.removeFirst()
+            }
+            if (deque.size >= maxPerMinute) return false
+            deque.addLast(now)
+            return true
         }
     }
 
@@ -332,6 +371,8 @@ class GuestWebServer(
             200 -> "OK"
             400 -> "Bad Request"
             404 -> "Not Found"
+            413 -> "Payload Too Large"
+            429 -> "Too Many Requests"
             else -> "Internal Server Error"
         }
         writeResponse(
@@ -354,9 +395,9 @@ class GuestWebServer(
             append("HTTP/1.1 ").append(status).append(' ').append(statusText).append("\r\n")
             append("Content-Type: ").append(contentType).append("\r\n")
             append("Content-Length: ").append(body.size).append("\r\n")
-            append("Access-Control-Allow-Origin: *\r\n")
-            append("Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n")
-            append("Access-Control-Allow-Headers: Content-Type\r\n")
+            append("X-Content-Type-Options: nosniff\r\n")
+            append("X-Frame-Options: DENY\r\n")
+            append("Referrer-Policy: no-referrer\r\n")
             append("Cache-Control: no-store\r\n")
             append("Connection: close\r\n\r\n")
         }
@@ -370,7 +411,7 @@ class GuestWebServer(
     private fun readAsciiLine(input: BufferedInputStream): String? {
         val buf = ByteArrayOutputStream()
         var prev = -1
-        while (true) {
+        while (buf.size() < MAX_HEADER_LINE_BYTES) {
             val b = input.read()
             if (b == -1) {
                 return if (buf.size() == 0) null else buf.toString("UTF-8")
@@ -383,6 +424,7 @@ class GuestWebServer(
             buf.write(b)
             prev = b
         }
+        return buf.toString("UTF-8")
     }
 
     private fun readExactBytes(input: BufferedInputStream, length: Int): ByteArray {
@@ -413,6 +455,11 @@ class GuestWebServer(
     companion object {
         private const val TAG = "GuestWebServer"
         private const val MAX_BODY_BYTES = 2 * 1024 * 1024
+        private const val MAX_HEADER_LINE_BYTES = 8192
+        private const val MAX_HEADERS = 64
+        private const val MAX_UPLOADS_PER_MIN = 25
+        private const val MAX_LIKES_PER_MIN = 40
+        private val VALID_ID_REGEX = Regex("^[a-zA-Z0-9_\\-]{1,128}$")
         private val VALID_PRESETS = setOf("NO_FILTER", "WARM_GOLD", "CRISP_FUJI", "BW_RETRO", "RUBY_NOIR")
 
         fun resolveLanIpv4Address(): String? {

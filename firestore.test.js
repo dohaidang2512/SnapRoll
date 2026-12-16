@@ -544,4 +544,76 @@ test("User can save and read own preferences, while cross-user and invalid paylo
   );
 });
 
+test("Outsiders cannot like event photos and an account can host and join unlimited events", async () => {
+  await seedEventAndGuest();
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx
+      .firestore()
+      .collection("events")
+      .doc(EVENT_CODE)
+      .collection("photos")
+      .doc(PHOTO_ID)
+      .set(makePhotoPayload(GUEST_UID));
+  });
+
+  // Outsider who has not joined the event cannot create a like document
+  const outsiderDb = testEnv.authenticatedContext(OUTSIDER_UID).firestore();
+  const outsiderBatch = outsiderDb.batch();
+  const photoRef = outsiderDb.collection("events").doc(EVENT_CODE).collection("photos").doc(PHOTO_ID);
+  outsiderBatch.set(photoRef.collection("likes").doc(OUTSIDER_UID), {
+    guestUid: OUTSIDER_UID,
+    eventCode: EVENT_CODE,
+    photoId: PHOTO_ID,
+    createdAt: pastDate(1000),
+  });
+  outsiderBatch.update(photoRef, { likeCount: 1, updatedAt: pastDate(1000) });
+  await assertFails(outsiderBatch.commit());
+
+  // One account can host many events and join many events with zero artificial cap
+  const hostDb = testEnv.authenticatedContext(HOST_UID).firestore();
+  const guestDb = testEnv.authenticatedContext(GUEST_UID).firestore();
+  for (let i = 1; i <= 6; i++) {
+    const code = `UNLIM${i}`;
+    await assertSucceeds(
+      hostDb.collection("events").doc(code).set(makeEventPayload({ eventCode: code, title: `Hosted Roll ${i}` }))
+    );
+    await assertSucceeds(
+      hostDb.collection("events").doc(code).collection("guests").doc(HOST_UID).set(
+        makeGuestPayload(HOST_UID, { eventCode: code })
+      )
+    );
+    await assertSucceeds(
+      hostDb.collection("users").doc(HOST_UID).collection("joinedEvents").doc(code).set({
+        eventCode: code,
+        title: `Hosted Roll ${i}`,
+        nickname: "Alice",
+        role: "HOST",
+        createdAt: pastDate(2000),
+        updatedAt: pastDate(2000),
+      })
+    );
+    await assertSucceeds(
+      guestDb.collection("events").doc(code).collection("guests").doc(GUEST_UID).set(
+        makeGuestPayload(GUEST_UID, { eventCode: code })
+      )
+    );
+    await assertSucceeds(
+      guestDb.collection("users").doc(GUEST_UID).collection("joinedEvents").doc(code).set({
+        eventCode: code,
+        title: `Hosted Roll ${i}`,
+        nickname: "Bob",
+        role: "GUEST",
+        createdAt: pastDate(1500),
+        updatedAt: pastDate(1500),
+      })
+    );
+  }
+  const hostRolls = await assertSucceeds(hostDb.collection("users").doc(HOST_UID).collection("joinedEvents").get());
+  const guestRolls = await assertSucceeds(guestDb.collection("users").doc(GUEST_UID).collection("joinedEvents").get());
+  if (hostRolls.size !== 6 || guestRolls.size !== 6) {
+    throw new Error(`Expected 6 hosted and 6 joined rolls, got ${hostRolls.size} and ${guestRolls.size}`);
+  }
+});
+
+
 
