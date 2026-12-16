@@ -121,11 +121,20 @@ service cloud.firestore {
       return data.photoId is string && isValidId(data.photoId) &&
              data.eventCode is string && isValidEventCode(data.eventCode) &&
              (!('guestUid' in data) || data.guestUid == userId) &&
+             (!('hostUid' in data) || (data.hostUid is string && data.hostUid.size() >= 1 && data.hostUid.size() <= 128)) &&
              (!('preset' in data) || data.preset in ['NO_FILTER', 'WARM_GOLD', 'CRISP_FUJI', 'BW_RETRO', 'RUBY_NOIR']) &&
              (!('shotNumber' in data) || (data.shotNumber is int && data.shotNumber >= 1 && data.shotNumber <= 100)) &&
-             isValidHttpsUrl(data.fullUrl) &&
-             isValidHttpsUrl(data.thumbUrl) &&
-             data.storagePath is string && data.storagePath.matches('^users/' + userId + '/events/' + data.eventCode + '/.*') &&
+             (
+               ('fullUrl' in data && isValidHttpsUrl(data.fullUrl) &&
+                'thumbUrl' in data && isValidHttpsUrl(data.thumbUrl) &&
+                'storagePath' in data && data.storagePath is string &&
+                data.storagePath.matches('^users/' + userId + '/events/' + data.eventCode + '/.*')) ||
+               ('thumbBase64' in data && data.thumbBase64 is string &&
+                data.thumbBase64.size() >= 10 && data.thumbBase64.size() <= 160000 &&
+                'payloadPath' in data && data.payloadPath is string &&
+                data.payloadPath == 'events/' + data.eventCode + '/photoPayloads/' + data.photoId)
+             ) &&
+             (!('thumbBase64' in data) || (data.thumbBase64 is string && data.thumbBase64.size() <= 160000)) &&
              data.mimeType in ['image/webp', 'image/jpeg'] &&
              data.byteSize is int && data.byteSize >= 1 && data.byteSize <= 512000 &&
              data.width is int && data.width >= 64 && data.width <= 4096 &&
@@ -478,13 +487,12 @@ service cloud.firestore {
                        isValidId(photoId) &&
                        request.auth.uid == userId &&
                        incoming().keys().hasAll([
-                         'photoId', 'eventCode', 'fullUrl', 'thumbUrl', 'storagePath',
-                         'mimeType', 'byteSize', 'width', 'height', 'createdAt'
+                         'photoId', 'eventCode', 'mimeType', 'byteSize', 'width', 'height', 'createdAt'
                        ]) &&
                        incoming().keys().hasOnly([
-                         'photoId', 'eventCode', 'guestUid', 'preset', 'shotNumber',
-                         'fullUrl', 'thumbUrl', 'storagePath', 'mimeType', 'byteSize',
-                         'width', 'height', 'createdAt'
+                         'photoId', 'eventCode', 'guestUid', 'hostUid', 'preset', 'shotNumber',
+                         'fullUrl', 'thumbUrl', 'thumbBase64', 'storagePath', 'payloadPath',
+                         'mimeType', 'byteSize', 'width', 'height', 'createdAt'
                        ]) &&
                        incoming().photoId == photoId &&
                        isValidUserPhoto(incoming(), userId);

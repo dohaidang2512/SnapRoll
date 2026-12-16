@@ -847,3 +847,65 @@ test("Cloud Storage URL-backed photo uploads, /users/{uid}/photos records, and s
     })
   );
 });
+
+test("Zero-cost Firestore-native compressed upload (thumbBase64 + fullBase64 + user payloadPath) succeeds", async () => {
+  await seedEventAndGuest();
+  const guestDb = testEnv.authenticatedContext(GUEST_UID).firestore();
+
+  const eventRef = guestDb.collection("events").doc(EVENT_CODE);
+  const photoRef = eventRef.collection("photos").doc(PHOTO_ID);
+  const payloadRef = eventRef.collection("photoPayloads").doc(PHOTO_ID);
+  const userPhotoRef = guestDb.collection("users").doc(GUEST_UID).collection("photos").doc(PHOTO_ID);
+  const guestRef = eventRef.collection("guests").doc(GUEST_UID);
+
+  const batch = guestDb.batch();
+  batch.set(photoRef, {
+    eventCode: EVENT_CODE,
+    feedKey: `${EVENT_CODE}_VISIBLE`,
+    guestUid: GUEST_UID,
+    hostUid: HOST_UID,
+    guestName: "Bob",
+    preset: "RUBY_NOIR",
+    dateStampText: "26'12'15",
+    shotNumber: 1,
+    aspectRatio: 0.75,
+    thumbBase64: SAMPLE_THUMB,
+    mimeType: "image/webp",
+    width: 960,
+    height: 1280,
+    byteSize: 210000,
+    likeCount: 0,
+    hiddenByHost: false,
+    createdAt: pastDate(4000),
+    updatedAt: pastDate(4000),
+  });
+  batch.set(payloadRef, {
+    eventCode: EVENT_CODE,
+    guestUid: GUEST_UID,
+    hostUid: HOST_UID,
+    fullBase64: SAMPLE_FULL,
+    mimeType: "image/webp",
+    byteSize: 210000,
+    width: 960,
+    height: 1280,
+    createdAt: pastDate(4000),
+  });
+  batch.set(userPhotoRef, {
+    photoId: PHOTO_ID,
+    eventCode: EVENT_CODE,
+    guestUid: GUEST_UID,
+    hostUid: HOST_UID,
+    preset: "RUBY_NOIR",
+    shotNumber: 1,
+    thumbBase64: SAMPLE_THUMB,
+    payloadPath: `events/${EVENT_CODE}/photoPayloads/${PHOTO_ID}`,
+    mimeType: "image/webp",
+    byteSize: 210000,
+    width: 960,
+    height: 1280,
+    createdAt: pastDate(4000),
+  });
+  batch.update(eventRef, { totalPhotosCount: 1, updatedAt: pastDate(3000) });
+  batch.update(guestRef, { shotsTaken: 1, updatedAt: pastDate(3000) });
+  await assertSucceeds(batch.commit());
+});

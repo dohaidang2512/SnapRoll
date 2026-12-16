@@ -2625,14 +2625,13 @@
     // =========================================================================
     async function initFirebase() {
       try {
-        if (!FIREBASE_WEB_CONFIG.apiKey || !FIREBASE_WEB_CONFIG.projectId || !FIREBASE_WEB_CONFIG.storageBucket) {
-          throw new Error(`Invalid Firebase web config: projectId=${FIREBASE_WEB_CONFIG.projectId}, storageBucket=${FIREBASE_WEB_CONFIG.storageBucket}`);
+        if (!FIREBASE_WEB_CONFIG.apiKey || !FIREBASE_WEB_CONFIG.projectId) {
+          throw new Error(`Invalid Firebase web config: projectId=${FIREBASE_WEB_CONFIG.projectId}`);
         }
-        const [appMod, authMod, fsMod, storageMod] = await Promise.all([
+        const [appMod, authMod, fsMod] = await Promise.all([
           import("https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js"),
           import("https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js"),
-          import("https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js"),
-          import("https://www.gstatic.com/firebasejs/11.6.1/firebase-storage.js")
+          import("https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js")
         ]);
         const app = appMod.initializeApp(FIREBASE_WEB_CONFIG);
         const auth = authMod.getAuth(app);
@@ -2657,12 +2656,11 @@
             db = fsMod.getFirestore(app, FIRESTORE_DATABASE_ID);
           }
         }
-        const primaryBucket = normalizeStorageBucketName(FIREBASE_WEB_CONFIG.storageBucket, FIREBASE_WEB_CONFIG.projectId);
-        state.activeStorageBucket = primaryBucket;
+        state.activeStorageBucket = "firestore-zero-cost";
         state.fbAuth = auth;
         state.fbDb = db;
-        state.fbStorage = storageMod.getStorage(app, `gs://${primaryBucket}`);
-        state.fbMod = { ...authMod, ...fsMod, ...storageMod };
+        state.fbStorage = null;
+        state.fbMod = { ...authMod, ...fsMod };
         state.fbReady = true;
 
         // Handle redirect result if returning from mobile Google login redirect
@@ -4317,9 +4315,9 @@
       let safeW = Number(shot.width) || 960;
       let safeH = Number(shot.height) || 1280;
 
-      // Guarantee full image fits <= 500 KB (<= 460 KB target) & <= 1280px before upload
-      if (fullBytes.byteLength > 495000 || Math.max(safeW, safeH) > 1280) {
-        const reFull = await recompressBytesToBudget(fullBytes, safeMime, 1280, 460000);
+      // Guarantee full image fits <= 460 KB (<= 614 KB Base64, safely < 1 MiB Firestore doc cap) & <= 1280px
+      if (fullBytes.byteLength > 460000 || Math.max(safeW, safeH) > 1280) {
+        const reFull = await recompressBytesToBudget(fullBytes, safeMime, 1280, 440000);
         fullBytes = reFull.bytes;
         safeMime = reFull.mimeType;
         safeW = reFull.width;
@@ -4332,9 +4330,9 @@
         shot.byteSize = fullBytes.byteLength;
       }
 
-      // Generate or recompress thumbnail if missing or oversized (> 90 KB)
-      if (!thumbBytes || thumbBytes.byteLength === 0 || thumbBytes.byteLength > 95000) {
-        const reThumb = await recompressBytesToBudget(thumbBytes && thumbBytes.byteLength ? thumbBytes : fullBytes, safeMime, 380, 55000);
+      // Generate or recompress thumbnail if missing or oversized (> 55 KB -> <= 75 KB Base64)
+      if (!thumbBytes || thumbBytes.byteLength === 0 || thumbBytes.byteLength > 55000) {
+        const reThumb = await recompressBytesToBudget(thumbBytes && thumbBytes.byteLength ? thumbBytes : fullBytes, safeMime, 380, 48000);
         thumbBytes = reThumb.bytes;
         shot.thumbBlob = reThumb.blob;
         shot.thumbBase64 = "";
@@ -4344,7 +4342,7 @@
       const ext = mimeToExtension(safeMime);
       const thumbMime = detectImageMimeFromBytes(thumbBytes, safeMime);
       if (thumbMime !== safeMime) {
-        const reThumbAligned = await recompressBytesToBudget(thumbBytes, safeMime, 380, 55000);
+        const reThumbAligned = await recompressBytesToBudget(thumbBytes, safeMime, 380, 48000);
         thumbBytes = reThumbAligned.bytes;
         shot.thumbBlob = reThumbAligned.blob;
       }
@@ -4364,17 +4362,8 @@
       };
     }
 
-    function getStorageInstanceForBucket(bucketName) {
-      const clean = normalizeStorageBucketName(bucketName, FIREBASE_WEB_CONFIG.projectId);
-      if (!state.fbAuth?.app || !state.fbMod?.getStorage) return state.fbStorage;
-      if (state.fbStorage && normalizeStorageBucketName(state.fbStorage.app?.options?.storageBucket, FIREBASE_WEB_CONFIG.projectId) === clean && clean === state.activeStorageBucket) {
-        return state.fbStorage;
-      }
-      return state.fbMod.getStorage(state.fbAuth.app, `gs://${clean}`);
-    }
-
     async function waitForUploadReadiness(forceTokenRefresh = false) {
-      if (!state.fbReady || !state.fbAuth || !state.fbDb || !state.fbStorage || !state.fbMod) {
+      if (!state.fbReady || !state.fbAuth || !state.fbDb || !state.fbMod) {
         throw Object.assign(new Error("Firebase SDK is still initializing"), { code: "snaproll/firebase-not-ready" });
       }
       if (typeof state.fbAuth.authStateReady === "function") {
@@ -4383,7 +4372,7 @@
       state.authReady = true;
       const currentUser = state.fbAuth.currentUser || state.user;
       if (!currentUser?.uid) {
-        throw Object.assign(new Error("Google Sign-In required before uploading to Cloud Storage"), { code: "storage/unauthenticated" });
+        throw Object.assign(new Error("Google Sign-In required before syncing photos"), { code: "permission-denied" });
       }
       let tokenReady = false;
       try {
@@ -4393,83 +4382,6 @@
         console.warn("[SnapRoll UploadQueue] getIdToken check warning:", tokErr);
       }
       return { uid: currentUser.uid, tokenReady };
-    }
-
-    async function uploadShotToStorageWithFallback(uid, shot, thumbFile, fullFile, safeMime, ext, tokenReady) {
-      const { ref: sRef, uploadBytes, getDownloadURL } = state.fbMod;
-      const thumbPath = `users/${uid}/events/${shot.eventCode}/${shot.photoId}_thumb.${ext}`;
-      const fullPath = `users/${uid}/events/${shot.eventCode}/${shot.photoId}_full.${ext}`;
-      const meta = {
-        contentType: safeMime,
-        cacheControl: "public,max-age=31536000,immutable",
-        customMetadata: {
-          eventCode: shot.eventCode,
-          photoId: shot.photoId,
-          guestUid: uid
-        }
-      };
-
-      const buckets = getStorageBucketCandidates();
-      const testedBuckets = [];
-      let lastErr = null;
-      let lastDiag = null;
-
-      for (let i = 0; i < buckets.length; i++) {
-        const bucket = buckets[i];
-        testedBuckets.push(bucket);
-        const storageInst = getStorageInstanceForBucket(bucket);
-        const thumbRef = sRef(storageInst, thumbPath);
-        const fullRef = sRef(storageInst, fullPath);
-
-        try {
-          await withTimeout(
-            Promise.all([
-              uploadBytes(thumbRef, thumbFile, meta),
-              uploadBytes(fullRef, fullFile, meta)
-            ]),
-            30000,
-            t().requestTimeout
-          );
-          const [thumbUrl, fullUrl] = await withTimeout(
-            Promise.all([getDownloadURL(thumbRef), getDownloadURL(fullRef)]),
-            15000,
-            t().requestTimeout
-          );
-          if (bucket !== state.activeStorageBucket) {
-            state.activeStorageBucket = bucket;
-            state.fbStorage = storageInst;
-          }
-          return { thumbUrl, fullUrl, fullPath, bucket };
-        } catch (err) {
-          const diag = extractStorageErrorDetails(err, {
-            bucket,
-            testedBuckets: [...testedBuckets],
-            storagePath: fullPath,
-            contentType: safeMime,
-            byteSize: fullFile.size,
-            tokenReady
-          });
-          console.error(`[SnapRoll UploadQueue] Storage attempt failed on bucket "${bucket}"`, diag, err);
-          lastErr = err;
-          lastDiag = diag;
-
-          const isBucket404 =
-            diag.code === "storage/bucket-not-found" ||
-            diag.code === "storage/project-not-found" ||
-            diag.httpStatus === 404 ||
-            /not found|no such bucket/i.test(String(diag.serverMessage || ""));
-
-          if (!isBucket404 || i === buckets.length - 1) {
-            err.__snaprollDiag = diag;
-            throw err;
-          }
-        }
-      }
-      if (lastErr) {
-        if (lastDiag) lastErr.__snaprollDiag = lastDiag;
-        throw lastErr;
-      }
-      throw new Error("No Cloud Storage bucket configured");
     }
 
     async function flushUploadQueue(forceImmediate = false) {
@@ -4493,7 +4405,7 @@
           queueDirty = false;
           const now = Date.now();
 
-          // Venue Wi-Fi LAN upload bridge (Host Android phone -> Cloud Storage + Firestore)
+          // Venue Wi-Fi LAN upload bridge (Host Android phone -> Cloud Sync)
           if (state.lanMode) {
             const pendingLan = state.localShots.filter((x) =>
               (x.status === "PENDING" || (x.status === "FAILED" && Number(x.retryCount || 0) < MAX_AUTO_RETRIES)) &&
@@ -4546,13 +4458,13 @@
             continue;
           }
 
-          if (!navigator.onLine || !state.user || !state.fbReady || !state.fbDb || !state.fbStorage || !state.fbMod) continue;
+          if (!navigator.onLine || !state.user || !state.fbReady || !state.fbDb || !state.fbMod) continue;
 
           let readiness;
           try {
             readiness = await waitForUploadReadiness(forceImmediate);
           } catch (readyErr) {
-            console.warn("[SnapRoll UploadQueue] Waiting for Auth/Storage readiness:", readyErr);
+            console.warn("[SnapRoll UploadQueue] Waiting for Auth readiness:", readyErr);
             continue;
           }
 
@@ -4580,7 +4492,7 @@
 
           const uploadOneShot = async (shot) => {
             if (shot.guestUid !== uid) return;
-            let activeStoragePath = "";
+            let activePayloadPath = "";
             let activeMime = shot.mimeType || "image/webp";
             let activeSize = Number(shot.byteSize || 0);
             try {
@@ -4636,23 +4548,19 @@
               }
 
               if (!existingData) {
-                const { thumbBytes, fullBytes, thumbFile, fullFile, mimeType, ext, width, height } = await extractShotBytes(shot);
+                const { thumbBytes, fullBytes, mimeType, width, height } = await extractShotBytes(shot);
                 activeMime = mimeType;
                 activeSize = fullBytes.byteLength;
-                activeStoragePath = `users/${uid}/events/${shot.eventCode}/${shot.photoId}_full.${ext}`;
-                if (fullBytes.byteLength > 512000 || thumbBytes.byteLength > 512000) {
+                activePayloadPath = `events/${shot.eventCode}/photoPayloads/${shot.photoId}`;
+                if (fullBytes.byteLength > 512000 || thumbBytes.byteLength > 120000) {
                   throw Object.assign(new Error(`Compressed image exceeds 500 KB limit (${Math.round(fullBytes.byteLength / 1024)} KB)`), { code: "snaproll/payload-too-large" });
                 }
 
-                const { thumbUrl, fullUrl, fullPath } = await uploadShotToStorageWithFallback(
-                  uid,
-                  shot,
-                  thumbFile,
-                  fullFile,
-                  mimeType,
-                  ext,
-                  readiness.tokenReady
-                );
+                const thumbBase64 = uint8ArrayToBase64(thumbBytes);
+                const fullBase64 = uint8ArrayToBase64(fullBytes);
+                if (thumbBase64.length > 160000 || fullBase64.length > 850000) {
+                  throw Object.assign(new Error(`Encoded payload exceeds Firestore doc limit`), { code: "snaproll/payload-too-large" });
+                }
 
                 const safePreset = FILM_PRESETS.some((p) => p.id === shot.preset) ? shot.preset : "RUBY_NOIR";
                 const safeW = Math.max(64, Math.min(4096, Number(width) || 960));
@@ -4670,9 +4578,7 @@
                   dateStampText: String(shot.dateStampText || "").slice(0, 16),
                   shotNumber: safeShotNum,
                   aspectRatio: Math.max(0.4, Math.min(2.5, Number(shot.aspectRatio) || 0.75)),
-                  thumbUrl,
-                  fullUrl,
-                  storagePath: fullPath,
+                  thumbBase64,
                   mimeType,
                   width: safeW,
                   height: safeH,
@@ -4686,8 +4592,7 @@
                   eventCode: shot.eventCode,
                   guestUid: uid,
                   hostUid: resolvedHostUid,
-                  fullUrl,
-                  storagePath: fullPath,
+                  fullBase64,
                   mimeType,
                   width: safeW,
                   height: safeH,
@@ -4699,9 +4604,8 @@
                   eventCode: shot.eventCode,
                   guestUid: uid,
                   hostUid: resolvedHostUid,
-                  thumbUrl,
-                  fullUrl,
-                  storagePath: fullPath,
+                  thumbBase64,
+                  payloadPath: activePayloadPath,
                   mimeType,
                   width: safeW,
                   height: safeH,
@@ -4725,7 +4629,7 @@
                 }
 
                 try {
-                  await withTimeout(batch.commit(), 20000);
+                  await withTimeout(batch.commit(), 25000);
                 } catch (batchErr) {
                   if (shouldIncrementGuest && batchErr?.code === "permission-denied") {
                     const fallbackBatch = writeBatch(state.fbDb);
@@ -4733,14 +4637,11 @@
                     fallbackBatch.set(payloadRef, payloadDocObj);
                     fallbackBatch.set(userPhotoRef, userPhotoObj);
                     fallbackBatch.update(evRef, { totalPhotosCount: increment(1), updatedAt: serverTimestamp() });
-                    await withTimeout(fallbackBatch.commit(), 20000);
+                    await withTimeout(fallbackBatch.commit(), 25000);
                   } else {
                     throw batchErr;
                   }
                 }
-                shot.thumbUrl = thumbUrl;
-                shot.fullUrl = fullUrl;
-                shot.storagePath = fullPath;
                 shot.mimeType = mimeType;
                 shot.byteSize = safeBytes;
               } else {
@@ -4758,8 +4659,8 @@
               }
             } catch (err) {
               const diag = err?.__snaprollDiag || extractStorageErrorDetails(err, {
-                bucket: state.activeStorageBucket,
-                storagePath: activeStoragePath,
+                bucket: "firestore-zero-cost",
+                storagePath: activePayloadPath,
                 contentType: activeMime,
                 byteSize: activeSize,
                 tokenReady: readiness.tokenReady
@@ -5770,9 +5671,9 @@
       const s = t();
       $("queueConnSub").textContent = navigator.onLine ? s.queueConn : s.queueOff;
       $("queueConnSub").style.color = navigator.onLine ? "var(--emerald)" : "var(--amber)";
-      const bucket = state.activeStorageBucket || FIREBASE_WEB_CONFIG.storageBucket || "unset";
+      const syncMode = state.lanMode ? "lan-bridge" : "firestore-free";
       const authDesc = state.user?.uid ? `uid:${state.user.uid.slice(0, 8)}…` : (state.lanMode ? "lan" : "signed-out");
-      $("queueDiagSummary").textContent = `bucket: ${bucket} · auth: ${authDesc}`;
+      $("queueDiagSummary").textContent = `sync: ${syncMode} · auth: ${authDesc}`;
 
       const code = state.activeEvent?.eventCode;
       const pending = getScopedLocalShots(code).filter((x) => x.status !== "UPLOADED");

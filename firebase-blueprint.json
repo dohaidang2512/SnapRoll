@@ -127,24 +127,27 @@
     },
     "UserPhotoDoc": {
       "title": "UserPhotoDoc",
-      "description": "Per-user cloud photo record linking uploaded Storage URLs under the user's UID path",
+      "description": "Per-user cloud photo record linking compressed thumbnail and full-res payload or Storage URLs",
       "type": "object",
       "properties": {
         "photoId": { "type": "string" },
         "eventCode": { "type": "string" },
         "guestUid": { "type": "string" },
+        "hostUid": { "type": "string" },
         "preset": { "type": "string", "enum": ["NO_FILTER", "WARM_GOLD", "CRISP_FUJI", "BW_RETRO", "RUBY_NOIR"] },
         "shotNumber": { "type": "integer" },
         "fullUrl": { "type": "string" },
         "thumbUrl": { "type": "string" },
+        "thumbBase64": { "type": "string" },
         "storagePath": { "type": "string" },
+        "payloadPath": { "type": "string" },
         "mimeType": { "type": "string", "enum": ["image/webp", "image/jpeg"] },
         "byteSize": { "type": "integer" },
         "width": { "type": "integer" },
         "height": { "type": "integer" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["photoId", "eventCode", "fullUrl", "thumbUrl", "storagePath", "mimeType", "byteSize", "width", "height", "createdAt"]
+      "required": ["photoId", "eventCode", "mimeType", "byteSize", "width", "height", "createdAt"]
     },
     "PhotoLikeDoc": {
       "title": "PhotoLikeDoc",
