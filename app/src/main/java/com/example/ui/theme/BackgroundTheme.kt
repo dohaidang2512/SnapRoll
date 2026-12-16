@@ -14,12 +14,15 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import com.example.media.PhotoBitmapCache
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -247,13 +250,14 @@ fun EditableThemeBackground(
     content: @Composable BoxScope.() -> Unit
 ) {
     val config = LocalBackgroundTheme.current
-    val customBitmap by produceState<Bitmap?>(initialValue = null, key1 = config.customImagePath) {
-        value = withContext(Dispatchers.IO) {
-            config.customImagePath?.let { path ->
-                val f = File(path)
-                if (f.exists()) BitmapFactory.decodeFile(f.absolutePath) else null
-            }
+    val initialBg = remember(config.customImagePath) {
+        config.customImagePath?.let { path ->
+            val f = File(path)
+            if (f.exists()) PhotoBitmapCache.get(PhotoBitmapCache.bgKey(path, f.lastModified())) else null
         }
+    }
+    val customBitmap by produceState<ImageBitmap?>(initialValue = initialBg, key1 = config.customImagePath) {
+        value = config.customImagePath?.let { path -> PhotoBitmapCache.decodeBackground(path) }
     }
 
     val topColor = config.resolvedTopColor()
@@ -271,7 +275,7 @@ fun EditableThemeBackground(
     ) {
         if (customBitmap != null) {
             Image(
-                bitmap = customBitmap!!.asImageBitmap(),
+                bitmap = customBitmap!!,
                 contentDescription = null,
                 modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.Crop

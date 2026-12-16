@@ -56,6 +56,7 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
@@ -67,6 +68,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.media.PhotoBitmapCache
 import com.example.ui.i18n.LocalAppStrings
 import com.example.ui.theme.GlassFillDark
 import com.example.ui.theme.GlassFillDeep
@@ -570,28 +572,23 @@ fun DecodedPhotoImage(
     modifier: Modifier = Modifier,
     contentScale: ContentScale = ContentScale.Crop
 ) {
-    val bitmap by produceState<Bitmap?>(initialValue = null, key1 = photoId, key2 = localFilePath, key3 = thumbBase64.length) {
-        value = withContext(Dispatchers.Default) {
-            try {
-                if (!localFilePath.isNullOrBlank()) {
-                    val f = File(localFilePath)
-                    if (f.exists()) {
-                        return@withContext BitmapFactory.decodeFile(f.absolutePath)
-                    }
-                }
-                if (thumbBase64.isNotBlank()) {
-                    val bytes = Base64.decode(thumbBase64, Base64.DEFAULT)
-                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                } else null
-            } catch (_: Exception) {
-                null
-            }
+    val cacheKey = remember(photoId, localFilePath, thumbBase64.length) {
+        PhotoBitmapCache.thumbKey(photoId, localFilePath, thumbBase64.length)
+    }
+    val initialCached = remember(cacheKey) { PhotoBitmapCache.get(cacheKey) }
+    val imageBitmap by produceState<ImageBitmap?>(initialValue = initialCached, key1 = cacheKey) {
+        if (value == null) {
+            value = PhotoBitmapCache.decodeThumbnail(
+                key = cacheKey,
+                localFilePath = localFilePath,
+                thumbBase64 = thumbBase64
+            )
         }
     }
 
-    if (bitmap != null) {
+    if (imageBitmap != null) {
         Image(
-            bitmap = bitmap!!.asImageBitmap(),
+            bitmap = imageBitmap!!,
             contentDescription = contentDescription,
             modifier = modifier,
             contentScale = contentScale

@@ -31,6 +31,7 @@ import com.example.data.sync.UploadQueueManager
 import com.example.media.ExportManager
 import com.example.media.ExportProgress
 import com.example.media.FilmProcessor
+import com.example.media.PhotoBitmapCache
 import com.example.web.GuestWebServer
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FirebaseFirestoreException
@@ -977,9 +978,20 @@ class SnapRollViewModel(
 
     // --- Lightbox On-Demand Full-Res ---
     fun openLightbox(item: GalleryPhotoItem) {
-        _lightboxState.value = LightboxState(item = item, isLoadingFullRes = true)
+        val memHit = fullResMemoryCache[item.photoId]
+        _lightboxState.value = LightboxState(
+            item = item,
+            fullImageBytes = memHit,
+            isLoadingFullRes = memHit == null
+        )
         viewModelScope.launch {
-            // 1. Check local disk cache first
+            if (memHit != null) {
+                PhotoBitmapCache.decodeFullImage(PhotoBitmapCache.fullKey(item.photoId, memHit.size), memHit)
+                prefetchAdjacentFullRes(item)
+                return@launch
+            }
+
+            // 1. Check local captured file or persistent full-res disk cache first
             val localBytes = withContext(Dispatchers.IO) {
                 item.localFullPath?.let { path ->
                     val f = File(path)
@@ -988,40 +1000,68 @@ class SnapRollViewModel(
                     val f = File(path)
                     if (f.exists()) f.readBytes() else null
                 }
-            }
+            } ?: PhotoBitmapCache.readDiskFullBytes(appContext, item.photoId)
+
             if (localBytes != null) {
-                _lightboxState.update { it.copy(fullImageBytes = localBytes, isLoadingFullRes = false) }
+                fullResMemoryCache[item.photoId] = localBytes
+                PhotoBitmapCache.decodeFullImage(PhotoBitmapCache.fullKey(item.photoId, localBytes.size), localBytes)
+                if (_lightboxState.value.item?.photoId == item.photoId) {
+                    _lightboxState.update { it.copy(fullImageBytes = localBytes, isLoadingFullRes = false) }
+                }
+                prefetchAdjacentFullRes(item)
                 return@launch
             }
 
-            // 2. Check in-memory LRU cache
-            fullResMemoryCache[item.photoId]?.let { cached ->
-                _lightboxState.update { it.copy(fullImageBytes = cached, isLoadingFullRes = false) }
-                return@launch
-            }
-
-            // 3. Fetch on-demand full-res payload from Firestore
+            // 2. Fetch on-demand full-res payload from Firestore
             val res = repository.fetchFullResBase64(item.eventCode, item.photoId)
             res.fold(
                 onSuccess = { b64 ->
                     val bytes = withContext(Dispatchers.Default) { Base64.decode(b64, Base64.DEFAULT) }
                     fullResMemoryCache[item.photoId] = bytes
-                    _lightboxState.update { it.copy(fullImageBytes = bytes, isLoadingFullRes = false) }
+                    PhotoBitmapCache.decodeFullImage(PhotoBitmapCache.fullKey(item.photoId, bytes.size), bytes)
+                    launch { PhotoBitmapCache.writeDiskFullBytes(appContext, item.photoId, bytes) }
+                    if (_lightboxState.value.item?.photoId == item.photoId) {
+                        _lightboxState.update { it.copy(fullImageBytes = bytes, isLoadingFullRes = false) }
+                    }
+                    prefetchAdjacentFullRes(item)
                 },
                 onFailure = { err ->
-                    // Fallback to thumbnail bytes if full-res unavailable
                     val thumbFallback = if (item.thumbBase64.isNotBlank()) {
                         withContext(Dispatchers.Default) { Base64.decode(item.thumbBase64, Base64.DEFAULT) }
                     } else null
-                    _lightboxState.update {
-                        it.copy(
-                            fullImageBytes = thumbFallback,
-                            isLoadingFullRes = false,
-                            errorMessage = err.localizedMessage
-                        )
+                    if (_lightboxState.value.item?.photoId == item.photoId) {
+                        _lightboxState.update {
+                            it.copy(
+                                fullImageBytes = thumbFallback,
+                                isLoadingFullRes = false,
+                                errorMessage = err.localizedMessage
+                            )
+                        }
                     }
                 }
             )
+        }
+    }
+
+    private fun prefetchAdjacentFullRes(current: GalleryPhotoItem) {
+        val list = displayGalleryItems.value
+        val idx = list.indexOfFirst { it.photoId == current.photoId }
+        if (idx < 0) return
+        val neighbors = listOfNotNull(list.getOrNull(idx + 1), list.getOrNull(idx - 1))
+        for (neighbor in neighbors) {
+            if (fullResMemoryCache.containsKey(neighbor.photoId) || !neighbor.localFullPath.isNullOrBlank()) continue
+            viewModelScope.launch(Dispatchers.IO) {
+                val diskHit = PhotoBitmapCache.readDiskFullBytes(appContext, neighbor.photoId)
+                if (diskHit != null) {
+                    fullResMemoryCache[neighbor.photoId] = diskHit
+                    return@launch
+                }
+                repository.fetchFullResBase64(neighbor.eventCode, neighbor.photoId).onSuccess { b64 ->
+                    val bytes = withContext(Dispatchers.Default) { Base64.decode(b64, Base64.DEFAULT) }
+                    fullResMemoryCache[neighbor.photoId] = bytes
+                    PhotoBitmapCache.writeDiskFullBytes(appContext, neighbor.photoId, bytes)
+                }
+            }
         }
     }
 

@@ -80,13 +80,16 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
@@ -108,7 +111,11 @@ import com.example.data.model.EventDoc
 import com.example.data.model.EventPhotoDoc
 import com.example.data.model.GalleryPhotoItem
 import com.example.data.model.RevealMode
+import com.example.media.PhotoBitmapCache
 import com.example.ui.components.DecodedPhotoImage
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.example.ui.components.LiquidGlassPill
 import com.example.ui.components.LiquidGlassSurface
 import com.example.ui.components.QrCodeMatrix
@@ -150,29 +157,46 @@ fun FullscreenLightboxOverlay(
         onSaveToGallery()
     }
 
-    val fullBitmap = remember(state.fullImageBytes) {
-        state.fullImageBytes?.let { bytes ->
-            try {
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-            } catch (_: Exception) {
-                null
-            }
+    val coroutineScope = rememberCoroutineScope()
+    val fullCacheKey = remember(item.photoId, state.fullImageBytes?.size) {
+        state.fullImageBytes?.let { PhotoBitmapCache.fullKey(item.photoId, it.size) }
+    }
+    val initialFullImage = remember(fullCacheKey) {
+        fullCacheKey?.let { PhotoBitmapCache.get(it) }
+    }
+    val fullImageBitmap by produceState<ImageBitmap?>(
+        initialValue = initialFullImage,
+        key1 = fullCacheKey,
+        key2 = state.fullImageBytes
+    ) {
+        val bytes = state.fullImageBytes
+        val key = fullCacheKey
+        if (bytes != null && key != null && value == null) {
+            value = PhotoBitmapCache.decodeFullImage(key, bytes)
+        } else if (bytes == null) {
+            value = null
         }
     }
-    val analysisBitmap = remember(fullBitmap, item.thumbBase64, item.localThumbPath) {
-        fullBitmap ?: run {
-            try {
-                when {
-                    !item.localThumbPath.isNullOrBlank() -> BitmapFactory.decodeFile(item.localThumbPath)
-                    item.thumbBase64.isNotBlank() -> {
-                        val bytes = Base64.decode(item.thumbBase64, Base64.DEFAULT)
-                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+
+    val launchPhotoAnalysis: () -> Unit = {
+        coroutineScope.launch {
+            val bmp = withContext(Dispatchers.Default) {
+                try {
+                    val fullBytes = state.fullImageBytes
+                    when {
+                        fullBytes != null -> BitmapFactory.decodeByteArray(fullBytes, 0, fullBytes.size)
+                        !item.localThumbPath.isNullOrBlank() -> BitmapFactory.decodeFile(item.localThumbPath)
+                        item.thumbBase64.isNotBlank() -> {
+                            val bytes = Base64.decode(item.thumbBase64, Base64.DEFAULT)
+                            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                        }
+                        else -> null
                     }
-                    else -> null
+                } catch (_: Exception) {
+                    null
                 }
-            } catch (_: Exception) {
-                null
             }
+            if (bmp != null) onAnalyzePhoto(bmp)
         }
     }
 
@@ -197,7 +221,7 @@ fun FullscreenLightboxOverlay(
                     }
                 }
         ) {
-            // High-Res Print Image (falls back smoothly to thumbnail while full-res loads)
+            // High-Res Print Image (keeps cached thumbnail underneath until full-res finishes decoding)
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -209,9 +233,9 @@ fun FullscreenLightboxOverlay(
                     },
                 contentAlignment = Alignment.Center
             ) {
-                if (fullBitmap != null) {
+                if (fullImageBitmap != null) {
                     Image(
-                        bitmap = fullBitmap.asImageBitmap(),
+                        bitmap = fullImageBitmap!!,
                         contentDescription = "Full resolution photo by ${item.guestName}",
                         modifier = Modifier.fillMaxSize(),
                         contentScale = ContentScale.Fit
@@ -302,9 +326,7 @@ fun FullscreenLightboxOverlay(
             ) {
                 PhotoAiInsightCard(
                     state = photoAiState,
-                    onRetry = {
-                        analysisBitmap?.let { onAnalyzePhoto(it) }
-                    },
+                    onRetry = launchPhotoAnalysis,
                     onDismiss = onDismissAiInsight,
                     onCopied = onCopiedAiCaption
                 )
@@ -348,10 +370,8 @@ fun FullscreenLightboxOverlay(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             LiquidGlassPill(
-                                onClick = {
-                                    analysisBitmap?.let { onAnalyzePhoto(it) }
-                                },
-                                enabled = analysisBitmap != null && photoAiState !is PhotoAiUiState.Loading,
+                                onClick = launchPhotoAnalysis,
+                                enabled = photoAiState !is PhotoAiUiState.Loading,
                                 selected = photoAiState is PhotoAiUiState.Success,
                                 modifier = Modifier.testTag("lightbox_ai_button"),
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)

@@ -40,12 +40,12 @@ data class ProcessedFilmResult(
 object FilmProcessor {
 
     private const val FULL_MAX_EDGE = 1440
-    private const val THUMB_WIDTH = 480
-    private const val FULL_MAX_RAW_BYTES = 540_000   // Keeps Base64 safely < 740 KB (under 1 MiB Firestore limit)
-    private const val THUMB_MAX_RAW_BYTES = 95_000   // Keeps Base64 safely < 130 KB for 100-guest Wi-Fi speed
+    private const val THUMB_WIDTH = 380
+    private const val FULL_MAX_RAW_BYTES = 360_000   // Crisp 1.5K print while cutting lightbox transfer time ~35%
+    private const val THUMB_MAX_RAW_BYTES = 45_000   // Compact ~30-45 KB thumbnails for instant 200-guest gallery loads
 
     private const val COVER_MAX_EDGE = 720
-    private const val COVER_MAX_RAW_BYTES = 95_000   // Keeps Base64 safely < 130 KB (under 160 KB rule cap)
+    private const val COVER_MAX_RAW_BYTES = 85_000   // Keeps Base64 safely < 120 KB (under 160 KB rule cap)
 
     fun currentDateStamp(): String {
         val fmt = SimpleDateFormat("yy''MM''dd", Locale.US)
@@ -103,8 +103,8 @@ object FilmProcessor {
         val fullFile = File(cacheDir, "${photoId}_full.jpg")
         val thumbFile = File(cacheDir, "${photoId}_thumb.jpg")
 
-        val fullBytes = compressUnderBudget(gradedFull, startQuality = 84, minQuality = 52, maxBytes = FULL_MAX_RAW_BYTES)
-        val thumbBytes = compressUnderBudget(thumbBitmap, startQuality = 78, minQuality = 48, maxBytes = THUMB_MAX_RAW_BYTES)
+        val fullBytes = compressUnderBudget(gradedFull, startQuality = 78, minQuality = 50, maxBytes = FULL_MAX_RAW_BYTES)
+        val thumbBytes = compressUnderBudget(thumbBitmap, startQuality = 72, minQuality = 44, maxBytes = THUMB_MAX_RAW_BYTES)
 
         fullFile.writeBytes(fullBytes)
         thumbFile.writeBytes(thumbBytes)

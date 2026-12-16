@@ -395,7 +395,11 @@
       border: 2px solid var(--accent-glow);
       box-shadow: 0 0 22px color-mix(in srgb, var(--accent) 44%, transparent);
     }
-    .photo-card img { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .photo-card img {
+      width: 100%; height: 100%; object-fit: cover; display: block;
+      opacity: 0; transition: opacity 150ms ease-out;
+    }
+    .photo-card img.loaded { opacity: 1; }
     .photo-card-scrim {
       position: absolute; left: 0; right: 0; bottom: 0; height: 86px; pointer-events: none;
       background: linear-gradient(180deg, transparent, rgba(7, 7, 9, 0.88));
@@ -1634,6 +1638,9 @@
       eventPhotoCountFetchedAt: 0,
       guestMembershipCache: new Set(),
       fullPayloadCache: new Map(),
+      thumbUrlCache: new Map(),
+      fullUrlCache: new Map(),
+      galleryCardNodes: new Map(),
       inflightFullFetches: new Map(),
       likeLocks: new Set(),
       galleryRenderTimer: null,
@@ -1793,6 +1800,39 @@
       const arr = new Uint8Array(bin.length);
       for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
       return arr;
+    }
+
+    function getCachedBlobUrl(cacheMap, maxSize, key, rawBase64) {
+      if (!rawBase64) return "";
+      const fullKey = `${key}_${rawBase64.length}`;
+      if (cacheMap.has(fullKey)) {
+        const hit = cacheMap.get(fullKey);
+        cacheMap.delete(fullKey);
+        cacheMap.set(fullKey, hit);
+        return hit;
+      }
+      try {
+        const blob = new Blob([base64ToUint8Array(rawBase64)], { type: "image/jpeg" });
+        const url = URL.createObjectURL(blob);
+        cacheMap.set(fullKey, url);
+        while (cacheMap.size > maxSize) {
+          const oldestKey = cacheMap.keys().next().value;
+          const oldestUrl = cacheMap.get(oldestKey);
+          cacheMap.delete(oldestKey);
+          try { URL.revokeObjectURL(oldestUrl); } catch (_) {}
+        }
+        return url;
+      } catch (_) {
+        return base64DataUrl(rawBase64);
+      }
+    }
+
+    function getThumbObjectUrl(photoId, rawBase64) {
+      return getCachedBlobUrl(state.thumbUrlCache, 240, `t_${photoId}`, rawBase64);
+    }
+
+    function getFullObjectUrl(photoId, rawBase64) {
+      return getCachedBlobUrl(state.fullUrlCache, 40, `f_${photoId}`, rawBase64);
     }
 
     function playShutterSound() {
@@ -2489,7 +2529,7 @@
       for (const ev of events) {
         const card = document.createElement("div");
         card.className = "event-pass-card glass" + (ev.role === "HOST" ? " ruby-border" : "");
-        const coverHtml = ev.coverBase64 ? `<img class="pass-thumb" src="${base64DataUrl(ev.coverBase64)}" alt="" />` : "";
+        const coverHtml = ev.coverBase64 ? `<img class="pass-thumb" src="${getThumbObjectUrl("cover_" + ev.eventCode, ev.coverBase64)}" decoding="async" alt="" />` : "";
         card.innerHTML = `
           ${coverHtml}
           <div style="flex:1; min-width:0; display:flex; flex-direction:column; gap:5px;">
@@ -2923,6 +2963,8 @@
       state.activeEvent = null;
       state.guestRoll = null;
       state.remotePhotos = [];
+      state.galleryCardNodes.clear();
+      $("galleryGrid").innerHTML = "";
       state.eventPhotoCount = 0;
       state.eventPhotoCountFetchedAt = 0;
       state.galleryLimit = 30;
@@ -3154,89 +3196,99 @@
       const preset = state.prefs.defaultPreset;
       const dateStamp = state.prefs.dateStampEnabled ? currentDateStamp() : "";
 
-      const renderAtSize = (maxEdge, quality) => {
-        const scale = Math.min(1, maxEdge / Math.max(srcW, srcH));
-        const w = Math.max(64, Math.round(srcW * scale));
-        const h = Math.max(64, Math.round(srcH * scale));
-        const c = $("workCanvas");
-        c.width = w; c.height = h;
-        const ctx = c.getContext("2d", { willReadFrequently: true });
-        ctx.save();
-        if (mirrorX) { ctx.translate(w, 0); ctx.scale(-1, 1); }
-        ctx.drawImage(sourceEl, 0, 0, w, h);
-        ctx.restore();
+      // Single-pass film grading on full-res canvas, then GPU-downscale to fast compact thumbnail
+      const fullScale = Math.min(1, 1440 / Math.max(srcW, srcH));
+      const fw = Math.max(64, Math.round(srcW * fullScale));
+      const fh = Math.max(64, Math.round(srcH * fullScale));
+      const fullCanvas = $("workCanvas");
+      fullCanvas.width = fw;
+      fullCanvas.height = fh;
+      const fctx = fullCanvas.getContext("2d", { willReadFrequently: true });
+      fctx.save();
+      if (mirrorX) { fctx.translate(fw, 0); fctx.scale(-1, 1); }
+      fctx.drawImage(sourceEl, 0, 0, fw, fh);
+      fctx.restore();
 
-        if (preset !== "NO_FILTER") {
-          const imgData = ctx.getImageData(0, 0, w, h);
-          const d = imgData.data;
-          for (let i = 0; i < d.length; i += 4) {
-            let r = d[i], g = d[i + 1], b = d[i + 2];
-            if (preset === "WARM_GOLD") {
-              r = Math.min(255, r * 1.12 + 12);
-              g = Math.min(255, g * 1.03 + 4);
-              b = Math.max(0, b * 0.86);
-            } else if (preset === "CRISP_FUJI") {
-              r = Math.max(0, r * 0.94);
-              g = Math.min(255, g * 1.07 + 6);
-              b = Math.min(255, b * 1.06 + 4);
-            } else if (preset === "BW_RETRO") {
-              const lum = 0.299 * r + 0.587 * g + 0.114 * b;
-              const cVal = Math.max(0, Math.min(255, (lum - 128) * 1.24 + 128));
-              r = g = b = cVal;
-            } else if (preset === "RUBY_NOIR") {
-              r = Math.min(255, (r - 128) * 1.16 + 136);
-              g = Math.max(0, (g - 128) * 1.08 + 120);
-              b = Math.max(0, (b - 128) * 1.10 + 126);
-            }
-            const grain = (Math.random() - 0.5) * 14;
-            d[i] = Math.max(0, Math.min(255, r + grain));
-            d[i + 1] = Math.max(0, Math.min(255, g + grain));
-            d[i + 2] = Math.max(0, Math.min(255, b + grain));
+      if (preset !== "NO_FILTER") {
+        const imgData = fctx.getImageData(0, 0, fw, fh);
+        const d = imgData.data;
+        for (let i = 0; i < d.length; i += 4) {
+          let r = d[i], g = d[i + 1], b = d[i + 2];
+          if (preset === "WARM_GOLD") {
+            r = Math.min(255, r * 1.12 + 12);
+            g = Math.min(255, g * 1.03 + 4);
+            b = Math.max(0, b * 0.86);
+          } else if (preset === "CRISP_FUJI") {
+            r = Math.max(0, r * 0.94);
+            g = Math.min(255, g * 1.07 + 6);
+            b = Math.min(255, b * 1.06 + 4);
+          } else if (preset === "BW_RETRO") {
+            const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+            const cVal = Math.max(0, Math.min(255, (lum - 128) * 1.24 + 128));
+            r = g = b = cVal;
+          } else if (preset === "RUBY_NOIR") {
+            r = Math.min(255, (r - 128) * 1.16 + 136);
+            g = Math.max(0, (g - 128) * 1.08 + 120);
+            b = Math.max(0, (b - 128) * 1.10 + 126);
           }
-          ctx.putImageData(imgData, 0, 0);
-
-          // Subtle film vignette
-          const grad = ctx.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.34, w / 2, h / 2, Math.max(w, h) * 0.72);
-          grad.addColorStop(0, "rgba(0,0,0,0)");
-          grad.addColorStop(1, "rgba(0,0,0,0.42)");
-          ctx.fillStyle = grad;
-          ctx.fillRect(0, 0, w, h);
+          const grain = (Math.random() - 0.5) * 14;
+          d[i] = Math.max(0, Math.min(255, r + grain));
+          d[i + 1] = Math.max(0, Math.min(255, g + grain));
+          d[i + 2] = Math.max(0, Math.min(255, b + grain));
         }
+        fctx.putImageData(imgData, 0, 0);
 
-        if (dateStamp) {
-          const fontSize = Math.max(12, Math.round(Math.min(w, h) * 0.036));
-          ctx.font = `700 ${fontSize}px ui-monospace, "SF Mono", Menlo, monospace`;
-          ctx.textAlign = "right";
-          ctx.textBaseline = "bottom";
-          ctx.shadowColor = "rgba(255, 110, 0, 0.75)";
-          ctx.shadowBlur = Math.max(4, fontSize * 0.35);
-          ctx.fillStyle = "#FF9F1C";
-          ctx.fillText(dateStamp, w - fontSize * 0.85, h - fontSize * 0.75);
-          ctx.shadowBlur = 0;
-        }
-
-        return { base64: stripDataPrefix(c.toDataURL("image/jpeg", quality)), w, h };
-      };
-
-      // Dual-resolution client-side processing matching Firestore rules limits (thumb <= 160KB, full <= 850KB)
-      let fullQ = 0.82;
-      let full = renderAtSize(1600, fullQ);
-      while (full.base64.length > 820000 && fullQ > 0.35) {
-        fullQ -= 0.12;
-        full = renderAtSize(1400, fullQ);
+        const grad = fctx.createRadialGradient(fw / 2, fh / 2, Math.min(fw, fh) * 0.34, fw / 2, fh / 2, Math.max(fw, fh) * 0.72);
+        grad.addColorStop(0, "rgba(0,0,0,0)");
+        grad.addColorStop(1, "rgba(0,0,0,0.42)");
+        fctx.fillStyle = grad;
+        fctx.fillRect(0, 0, fw, fh);
       }
-      let thumbQ = 0.74;
-      let thumb = renderAtSize(480, thumbQ);
-      while (thumb.base64.length > 152000 && thumbQ > 0.35) {
-        thumbQ -= 0.12;
-        thumb = renderAtSize(420, thumbQ);
+
+      if (dateStamp) {
+        const fontSize = Math.max(12, Math.round(Math.min(fw, fh) * 0.036));
+        fctx.font = `700 ${fontSize}px ui-monospace, "SF Mono", Menlo, monospace`;
+        fctx.textAlign = "right";
+        fctx.textBaseline = "bottom";
+        fctx.shadowColor = "rgba(255, 110, 0, 0.75)";
+        fctx.shadowBlur = Math.max(4, fontSize * 0.35);
+        fctx.fillStyle = "#FF9F1C";
+        fctx.fillText(dateStamp, fw - fontSize * 0.85, fh - fontSize * 0.75);
+        fctx.shadowBlur = 0;
+      }
+
+      // Encode full-res JPEG (target <= 480 KB Base64 for 2x faster lightbox loads)
+      let fullQ = 0.78;
+      let fullB64 = stripDataPrefix(fullCanvas.toDataURL("image/jpeg", fullQ));
+      while (fullB64.length > 480000 && fullQ > 0.38) {
+        fullQ -= 0.1;
+        fullB64 = stripDataPrefix(fullCanvas.toDataURL("image/jpeg", fullQ));
+      }
+
+      // Fast GPU downscale to 380px thumbnail (target <= 58 KB Base64 for instant gallery loading)
+      const thumbScale = Math.min(1, 380 / Math.max(fw, fh));
+      const tw = Math.max(64, Math.round(fw * thumbScale));
+      const th = Math.max(64, Math.round(fh * thumbScale));
+      const thumbCanvas = document.createElement("canvas");
+      thumbCanvas.width = tw;
+      thumbCanvas.height = th;
+      const tctx = thumbCanvas.getContext("2d");
+      tctx.imageSmoothingEnabled = true;
+      tctx.imageSmoothingQuality = "high";
+      tctx.drawImage(fullCanvas, 0, 0, tw, th);
+
+      let thumbQ = 0.66;
+      let thumbB64 = stripDataPrefix(thumbCanvas.toDataURL("image/jpeg", thumbQ));
+      while (thumbB64.length > 58000 && thumbQ > 0.36) {
+        thumbQ -= 0.1;
+        thumbB64 = stripDataPrefix(thumbCanvas.toDataURL("image/jpeg", thumbQ));
       }
       return {
-        fullBase64: full.base64,
-        thumbBase64: thumb.base64,
-        width: full.w,
-        height: full.h,
-        aspectRatio: Number((full.w / full.h).toFixed(3)),
+        fullBase64: fullB64,
+        thumbBase64: thumbB64,
+        width: fw,
+        height: fh,
+        aspectRatio: Number((fw / fh).toFixed(3)),
         dateStampText: dateStamp
       };
     }
@@ -3698,8 +3750,9 @@
       }
 
       const grid = $("galleryGrid");
-      grid.innerHTML = "";
       if (items.length === 0) {
+        state.galleryCardNodes.clear();
+        grid.innerHTML = "";
         $("galleryEmptyTitle").textContent = state.filter === "MY_ROLL" ? s.emptyMyRoll : s.emptyAllGuests;
         $("galleryEmpty").classList.remove("hidden");
         $("loadMoreWrap").classList.add("hidden");
@@ -3708,78 +3761,127 @@
       $("galleryEmpty").classList.add("hidden");
       $("loadMoreWrap").classList.toggle("hidden", !state.hasMore);
 
-      for (const item of items) {
+      // Keyed DOM diffing: reuse existing cards & decoded Blob <img> elements without destroying the grid
+      const activeIds = new Set(items.map((x) => x.photoId));
+      for (const [id, rec] of state.galleryCardNodes.entries()) {
+        if (!activeIds.has(id)) {
+          rec.el.remove();
+          state.galleryCardNodes.delete(id);
+        }
+      }
+
+      const queuedWord = s.queued(1).replace("1 ", "");
+      items.forEach((item, idx) => {
         const isLiked = state.likedIds.has(item.photoId);
         const isSel = state.selectedIds.has(item.photoId);
-        const card = document.createElement("div");
-        card.className = "photo-card" + (isSel ? " selected" : "");
-
+        const isQueued = item.status === "PENDING" || item.status === "FAILED";
         const presetObj = FILM_PRESETS.find((x) => x.id === item.preset);
         const presetName = presetObj ? (presetObj.id === "NO_FILTER" ? s.noFilter : presetObj.name) : "";
-        card.innerHTML = `
-          <img src="${base64DataUrl(item.thumbBase64)}" loading="lazy" decoding="async" alt="Shot ${item.shotNumber}" />
-          ${isSel ? '<div style="position:absolute;inset:0;background:color-mix(in srgb, var(--accent) 20%, transparent);pointer-events:none;"></div>' : ""}
-          <div class="photo-card-scrim"></div>
-          ${state.selectionMode ? `<div class="select-badge">${isSel ? "✓" : ""}</div>` : ""}
-          ${item.status === "PENDING" || item.status === "FAILED" ? `<div class="queued-pill mono">${s.queued(1).replace("1 ", "")}</div>` : ""}
-          <div class="photo-card-meta">
-            <div style="min-width:0;">
-              <div class="photo-card-name">${escapeHtml(item.guestName || "Guest")}</div>
-              <div class="photo-card-sub mono">#${item.shotNumber || 1} · ${escapeHtml(presetName)}</div>
+        const thumbUrl = getThumbObjectUrl(item.photoId, item.thumbBase64);
+
+        let rec = state.galleryCardNodes.get(item.photoId);
+        if (!rec) {
+          const card = document.createElement("div");
+          card.className = "photo-card";
+          card.innerHTML = `
+            <img loading="lazy" decoding="async" alt="" />
+            <div class="sel-tint hidden" style="position:absolute;inset:0;background:color-mix(in srgb, var(--accent) 20%, transparent);pointer-events:none;"></div>
+            <div class="photo-card-scrim"></div>
+            <div class="select-badge hidden"></div>
+            <div class="queued-pill mono hidden"></div>
+            <div class="photo-card-meta">
+              <div style="min-width:0;">
+                <div class="photo-card-name"></div>
+                <div class="photo-card-sub mono"></div>
+              </div>
+              <button class="heart-pill" type="button" aria-label="Like">
+                <span class="heart-ic"></span>
+                <span class="heart-cnt mono"></span>
+              </button>
             </div>
-            <button class="heart-pill ${isLiked ? "liked" : ""}" type="button" aria-label="Like">
-              <span>${isLiked ? "♥" : "♡"}</span>
-              <span class="mono">${Number(item.likeCount || 0)}</span>
-            </button>
-          </div>
-        `;
+          `;
+          const img = card.querySelector("img");
+          img.onload = () => img.classList.add("loaded");
+          const selTint = card.querySelector(".sel-tint");
+          const selBadge = card.querySelector(".select-badge");
+          const queuedPill = card.querySelector(".queued-pill");
+          const nameEl = card.querySelector(".photo-card-name");
+          const subEl = card.querySelector(".photo-card-sub");
+          const heartBtn = card.querySelector(".heart-pill");
+          const heartIc = card.querySelector(".heart-ic");
+          const heartCnt = card.querySelector(".heart-cnt");
 
-        const heartBtn = card.querySelector(".heart-pill");
-        heartBtn.onclick = (e) => {
-          e.stopPropagation();
-          toggleLikePhoto(item);
-        };
+          rec = { el: card, img, selTint, selBadge, queuedPill, nameEl, subEl, heartBtn, heartIc, heartCnt, item, thumbUrl: "" };
+          state.galleryCardNodes.set(item.photoId, rec);
 
-        let lastTap = 0;
-        let longPressTimer = null;
-        card.onpointerdown = () => {
-          longPressTimer = setTimeout(() => {
-            longPressTimer = null;
-            if (!state.selectionMode) {
-              state.selectionMode = true;
-              toggleHubTray(false);
+          heartBtn.onclick = (e) => {
+            e.stopPropagation();
+            toggleLikePhoto(rec.item);
+          };
+
+          let lastTap = 0;
+          let longPressTimer = null;
+          card.onpointerdown = () => {
+            longPressTimer = setTimeout(() => {
+              longPressTimer = null;
+              if (!state.selectionMode) {
+                state.selectionMode = true;
+                toggleHubTray(false);
+              }
+              toggleSelectPhoto(rec.item.photoId);
+            }, 460);
+          };
+          card.onpointerup = card.onpointerleave = card.onpointercancel = () => {
+            if (longPressTimer) { clearTimeout(longPressTimer); longPressTimer = null; }
+          };
+          card.onclick = () => {
+            if (state.selectionMode) {
+              toggleSelectPhoto(rec.item.photoId);
+              return;
             }
-            toggleSelectPhoto(item.photoId);
-          }, 460);
-        };
-        card.onpointerup = card.onpointerleave = card.onpointercancel = () => {
-          if (longPressTimer) { clearTimeout(longPressTimer); longPressTimer = null; }
-        };
-        card.onclick = () => {
-          if (state.selectionMode) {
-            toggleSelectPhoto(item.photoId);
-            return;
-          }
-          const now = Date.now();
-          if (now - lastTap < 300) {
-            // Double tap heart burst
-            const burst = document.createElement("div");
-            burst.className = "heart-burst";
-            burst.innerHTML = '<svg width="56" height="56" viewBox="0 0 24 24" fill="currentColor"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg>';
-            card.appendChild(burst);
-            setTimeout(() => burst.remove(), 660);
-            if (!state.likedIds.has(item.photoId)) toggleLikePhoto(item);
-            lastTap = 0;
-            return;
-          }
-          lastTap = now;
-          setTimeout(() => {
-            if (lastTap === now) openLightbox(item);
-          }, 260);
-        };
+            const now = Date.now();
+            if (now - lastTap < 300) {
+              const burst = document.createElement("div");
+              burst.className = "heart-burst";
+              burst.innerHTML = '<svg width="56" height="56" viewBox="0 0 24 24" fill="currentColor"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg>';
+              card.appendChild(burst);
+              setTimeout(() => burst.remove(), 660);
+              if (!state.likedIds.has(rec.item.photoId)) toggleLikePhoto(rec.item);
+              lastTap = 0;
+              return;
+            }
+            lastTap = now;
+            setTimeout(() => {
+              if (lastTap === now) openLightbox(rec.item);
+            }, 260);
+          };
+        }
 
-        grid.appendChild(card);
-      }
+        rec.item = item;
+        if (thumbUrl && rec.thumbUrl !== thumbUrl) {
+          rec.thumbUrl = thumbUrl;
+          rec.img.alt = `Shot ${item.shotNumber || 1}`;
+          rec.img.src = thumbUrl;
+          if (rec.img.complete) rec.img.classList.add("loaded");
+        }
+        rec.el.classList.toggle("selected", isSel);
+        rec.selTint.classList.toggle("hidden", !isSel);
+        rec.selBadge.classList.toggle("hidden", !state.selectionMode);
+        if (state.selectionMode) rec.selBadge.textContent = isSel ? "✓" : "";
+        rec.queuedPill.classList.toggle("hidden", !isQueued);
+        if (isQueued) rec.queuedPill.textContent = queuedWord;
+        rec.nameEl.textContent = item.guestName || "Guest";
+        rec.subEl.textContent = `#${item.shotNumber || 1} · ${presetName}`;
+        rec.heartBtn.classList.toggle("liked", isLiked);
+        rec.heartIc.textContent = isLiked ? "♥" : "♡";
+        rec.heartCnt.textContent = String(Number(item.likeCount || 0));
+
+        // Maintain exact sort order without moving nodes that are already in place
+        const currentAtIdx = grid.children[idx];
+        if (currentAtIdx !== rec.el) {
+          grid.insertBefore(rec.el, currentAtIdx || null);
+        }
+      });
     }
 
     function startDarkroomClock() {
@@ -4003,17 +4105,34 @@
       const presetName = presetObj ? (presetObj.id === "NO_FILTER" ? t().noFilter : presetObj.name) : "";
       $("lbTitle").textContent = `${item.guestName || "Guest"} · #${item.shotNumber || 1}`;
       $("lbSub").textContent = `${presetName} ${item.dateStampText ? "· " + item.dateStampText : ""}`;
-      $("lbImage").src = base64DataUrl(item.fullBase64 || item.thumbBase64);
+
+      const cachedFull = item.fullBase64 || state.fullPayloadCache.get(item.photoId);
+      $("lbImage").src = cachedFull
+        ? getFullObjectUrl(item.photoId, cachedFull)
+        : getThumbObjectUrl(item.photoId, item.thumbBase64);
       updateLightboxLikeBtn();
       $("lightbox").classList.add("open");
 
-      if (!item.fullBase64 && (state.user || state.lanMode)) {
+      if (!cachedFull && (state.user || state.lanMode)) {
         $("lbLoadingPill").classList.remove("hidden");
         const full = await resolveFullBase64(item);
         $("lbLoadingPill").classList.add("hidden");
         if (state.lightboxPhoto?.photoId === item.photoId && full) {
-          $("lbImage").src = base64DataUrl(full);
+          $("lbImage").src = getFullObjectUrl(item.photoId, full);
         }
+      }
+
+      // Silently warm adjacent full-res photos in background for instant next-photo taps
+      if (state.user || state.lanMode) {
+        const items = getCombinedGalleryItems();
+        const idx = items.findIndex((x) => x.photoId === item.photoId);
+        [items[idx + 1], items[idx - 1]].filter(Boolean).forEach((neighbor) => {
+          if (!neighbor.fullBase64 && !state.fullPayloadCache.has(neighbor.photoId)) {
+            resolveFullBase64(neighbor).then((b64) => {
+              if (b64) getFullObjectUrl(neighbor.photoId, b64);
+            }).catch(() => {});
+          }
+        });
       }
     }
 
